@@ -35,8 +35,7 @@ const info = ref<BackupInspect | null>(null)
 const loading = ref(false)
 const picked = ref<string[]>([])
 const pickedPlugins = ref<string[]>([])
-/** 插件名 → 手动指定的 clone URL；空串 / 不存在表示按清单自动尝试 */
-const cloneRemotes = ref<Record<string, string>>({})
+const cloneSelections = ref<Record<string, string>>({})
 const autoNpmInstall = ref(true)
 const autoRestart = ref(false)
 const starting = ref(false)
@@ -132,8 +131,7 @@ async function loadInfo() {
   try {
     const data = await apiBackupInspect(file.value)
     info.value = data
-    // 手选 URL 只属于当前包，重新读取 / 切包都回到安全的自动模式
-    cloneRemotes.value = {}
+    cloneSelections.value = {}
     // 默认全选条目：都选这个包了，多半是想整包还原
     picked.value = (data.manifest.entries ?? []).map((e) => e.key)
     pickedPlugins.value = defaultPluginNames(data.manifest.plugins ?? [])
@@ -165,19 +163,53 @@ function remoteHost(url: string) {
   }
 }
 
-function remoteOptions(p: NonNullable<typeof manifest.value>['plugins'][number]) {
+interface CloneSourceOption {
+  label: string
+  value: string
+  url: string
+  proxy?: string
+  disabled?: boolean
+  title?: string
+}
+
+function remoteOptions(p: NonNullable<typeof manifest.value>['plugins'][number]): CloneSourceOption[] {
   const list = remotesOf(p)
   const names = list.map((r) => r.name || remoteHost(r.url)).join(' → ')
+  const proxies = info.value?.githubProxies ?? []
   return [
-    {label: `自动尝试${names ? `（${names}）` : ''}`, value: ''},
-    ...list.map((r) => ({
-      label: `${r.name || 'remote'} · ${remoteHost(r.url)}${r.allowed === false ? '（不在白名单）' : ''}`,
-      value: r.url,
-      disabled: r.allowed === false,
-      title: r.url,
-    })),
+    {label: `自动尝试${names ? `（${names}）` : ''}`, value: '', url: ''},
+    ...list.flatMap((r) => {
+      const host = remoteHost(r.url)
+      const name = r.name || 'remote'
+      const disabled = r.allowed === false
+      const github = /(^|\.)github\.com$/i.test(host)
+      const label = disabled ? `${host}（不在白名单）` : github && proxies.length ? `${host}（自动选线路）` : host
+      const options: CloneSourceOption[] = [
+        {label: `${name} · ${label}`, value: r.url, url: r.url, disabled, title: r.url},
+      ]
+      if (github && !disabled) {
+        for (const proxy of proxies) {
+          const line = proxy ? proxy.replace(/^https?:\/\//i, '').replace(/\/$/, '') : 'GitHub 直连'
+          options.push({
+            label: `${name} · ${line}`,
+            value: JSON.stringify([r.url, proxy]),
+            url: r.url,
+            proxy,
+            title: `${proxy}${r.url}`,
+          })
+        }
+      }
+      return options
+    }),
   ]
 }
+
+const selectedSources = computed(() => pickedPlugins.value.flatMap((name) => {
+  const plugin = pluginByName.value.get(name)
+  if (!plugin || !cloneSelections.value[name]) return []
+  const option = remoteOptions(plugin).find(({ value }) => value === cloneSelections.value[name])
+  return option?.url && !option.disabled ? [{ name, url: option.url, proxy: option.proxy }] : []
+}))
 
 /** 未安装插件直接显示来源选择器；未勾选安装时禁用，避免用户不知道选项藏在哪儿 */
 function canPickRemote(p: NonNullable<typeof manifest.value>['plugins'][number]) {
@@ -200,8 +232,8 @@ function confirmStart() {
       `将写入 ${picked.value.length} 个条目`
       + (pickedPlugins.value.length ? `，并安装 ${pickedPlugins.value.length} 个插件。` : '。'),
       '同名文件覆盖前会先备份。',
-      Object.values(cloneRemotes.value).filter(Boolean).length
-        ? `其中 ${Object.values(cloneRemotes.value).filter(Boolean).length} 个插件指定了仓库来源，失败后不换源。`
+      selectedSources.value.length
+        ? `其中 ${selectedSources.value.length} 个插件手动选择了克隆来源，将按所选选项克隆。`
         : '',
       autoNpmInstall.value ? '之后逐个装依赖，可能要几分钟。' : '',
       autoRestart.value ? '完成后会重启 Bot，机器人会短暂离线。' : '部分配置需要手动重启 Bot 才生效。',
@@ -220,9 +252,10 @@ async function start() {
       file: file.value,
       keys: picked.value,
       plugins: pickedPlugins.value,
-      cloneRemotes: Object.fromEntries(
-        Object.entries(cloneRemotes.value).filter(([name, url]) => pickedPlugins.value.includes(name) && url),
-      ),
+      cloneRemotes: Object.fromEntries(selectedSources.value.map(({ name, url }) => [name, url])),
+      cloneProxies: Object.fromEntries(selectedSources.value.flatMap(({ name, proxy }) =>
+        proxy === undefined ? [] : [[name, proxy]],
+      )),
       autoNpmInstall: autoNpmInstall.value,
       autoRestart: autoRestart.value,
     })
@@ -380,15 +413,16 @@ onMounted(async () => {
               <span class="g-bk-remote-label">克隆来源</span>
               <span class="g-bk-remote-count">{{ remotesOf(p).length }} 个地址</span>
               <a-select
-                v-model:value="cloneRemotes[p.name]"
+                :value="cloneSelections[p.name] ?? ''"
                 size="small"
                 class="g-bk-remote-select"
                 :disabled="running || !pickedPlugins.includes(p.name)"
                 :options="remoteOptions(p)"
                 option-label-prop="label"
+                @update:value="cloneSelections[p.name] = $event"
               />
-              <span v-if="cloneRemotes[p.name]" class="g-bk-remote-tip">
-                手动指定，失败后不自动换源
+              <span v-if="cloneSelections[p.name]" class="g-bk-remote-tip">
+                将使用所选仓库和线路
               </span>
             </div>
           </div>

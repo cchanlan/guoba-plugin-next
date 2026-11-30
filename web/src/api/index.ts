@@ -1729,6 +1729,7 @@ export interface BackupInspect {
   name: string
   manifest: BackupManifest
   installed: string[]
+  githubProxies?: string[]
 }
 
 /** 还原完成后的依赖安装结果 */
@@ -1855,6 +1856,7 @@ export const apiBackupRestore = (body: {
   plugins?: string[]
   /** 插件名 → 用户手动指定的 manifest 候选 URL；缺省为自动 fallback */
   cloneRemotes?: Record<string, string>
+  cloneProxies?: Record<string, string>
   autoNpmInstall?: boolean
   autoRestart?: boolean
 }) => post<{ task: BackupTask | null; logs: BackupLog[]; cursor: number }>('/backup/restore', body)

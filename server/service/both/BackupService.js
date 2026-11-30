@@ -79,6 +79,14 @@ const PROXY_TIMEOUT = 6000
 /** 测速结果缓存多久，免得连续还原每次都花几秒重测 */
 const PROXY_TTL = 5 * 60 * 1000
 
+function isGitHubRemote(url) {
+  try {
+    return /(^|\.)github\.com$/i.test(new URL(url).hostname)
+  } catch {
+    return false
+  }
+}
+
 /**
  * **还原时**这些字段保持本机原样，其它一切照常覆盖。
  *
@@ -415,6 +423,7 @@ export default class BackupService extends Service {
       name,
       manifest: {...manifest, plugins},
       installed: [...installed].sort(),
+      githubProxies: this.#githubProxies(),
     }
   }
 
@@ -717,6 +726,22 @@ export default class BackupService extends Service {
     }
   }
 
+  #normalizeCloneProxies(value, plugins, remotes) {
+    const out = new Map()
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return out
+    const candidates = new Set(this.#githubProxies())
+    for (const name of plugins) {
+      if (!Object.hasOwn(value, name)) continue
+      if (!isGitHubRemote(remotes.get(name))) {
+        throw new GuobaError(`${name}：手动选择线路时需要指定 GitHub 仓库`)
+      }
+      const prefix = value[name]
+      if (!candidates.has(prefix)) throw new GuobaError(`${name}：所选 GitHub 线路已不可用，请重新读取备份包`)
+      out.set(name, prefix)
+    }
+    return out
+  }
+
   // ------------------------------------------------------------------ 还原
 
   /**
@@ -738,23 +763,25 @@ export default class BackupService extends Service {
    * @param {boolean} [opts.autoNpmInstall] 还原完是否在 Yunzai 根跑一次 `pnpm install`
    * @param {boolean} [opts.autoRestart] 全部完成后是否重启 Bot（依赖没装上时会跳过）
    */
-  async restore({file, keys, plugins = [], cloneRemotes = {}, autoNpmInstall = false, autoRestart = false} = {}) {
+  async restore({file, keys, plugins = [], cloneRemotes = {}, cloneProxies, autoNpmInstall = false, autoRestart = false} = {}) {
     const abs = this.absOf(file)
     const picked = this.#normalizeKeys(keys)
     const wantPlugins = this.#normalizeKeys(plugins)
     const selectedRemotes = this.#normalizeCloneRemotes(cloneRemotes, wantPlugins)
+    const selectedProxies = this.#normalizeCloneProxies(cloneProxies, wantPlugins, selectedRemotes)
     if (!picked.length && !wantPlugins.length) throw new GuobaError('没有勾选任何要还原的内容')
     this.#startTask('restore')
     this.#task.file = path.basename(abs)
     this.#runRestore({
       abs, keys: picked, plugins: wantPlugins, cloneRemotes: selectedRemotes,
+      cloneProxies: selectedProxies,
       autoNpmInstall, autoRestart,
     })
       .catch((err) => this.#failTask(err))
     return this.taskStatus()
   }
 
-  async #runRestore({abs, keys, plugins, cloneRemotes, autoNpmInstall, autoRestart}) {
+  async #runRestore({abs, keys, plugins, cloneRemotes, cloneProxies, autoNpmInstall, autoRestart}) {
     const manifest = this.#readManifest(abs)
     const result = {
       cloned: [], cloneSources: {}, copied: [], skipped: [], failed: [], fileFailures: [],
@@ -840,6 +867,7 @@ export default class BackupService extends Service {
       requestedPlugins.has(name) && !installedNow.has(name) && !byFiles.has(name))
     // 只拿本次真会尝试的 URL 测速：手选一个就别拿其它候选干扰线路判断
     const cloneUrls = willClone.flatMap((name) => {
+      if (cloneProxies.has(name)) return []
       const selected = cloneRemotes.get(name)
       return selected ? [selected] : this.#remoteCandidates(byName.get(name)).map((it) => it.url)
     })
@@ -858,7 +886,7 @@ export default class BackupService extends Service {
       } else if (requestedPlugins.has(name)) {
         this.#task.phase = 'cloning'
         const selected = cloneRemotes.get(name) || ''
-        const res = await this.#clonePlugin(name, info, proxy, selected)
+        const res = await this.#clonePlugin(name, info, cloneProxies.get(name) ?? proxy, selected)
         if (res.ok) {
           available = true
           result.cloned.push(name)
@@ -1082,6 +1110,15 @@ export default class BackupService extends Service {
     }
   }
 
+  #githubProxies() {
+    const configured = cfg.get('base.githubReverseProxy') ? cfg.get('base.githubProxyUrl') : ''
+    const list = ['', ...(cfg.get('backup.githubProxies') || DEFAULT_PROXIES), configured]
+    return [...new Set(list.map((prefix) => {
+      const url = String(prefix ?? '').trim()
+      return url && !url.endsWith('/') ? `${url}/` : url
+    }))]
+  }
+
   /**
    * 挑一个最快的 GitHub 反代。
    *
@@ -1093,28 +1130,14 @@ export default class BackupService extends Service {
    * @return {Promise<string>} 反代前缀，直连是空串
    */
   async #pickProxy(remotes = []) {
-    const urls = remotes.filter(Boolean)
-    // 一个 GitHub 的都没有就别测了（gitee / gitcode 用不上反代）
-    if (!urls.some((u) => /(^|\/\/)([^/]*\.)?github\.com\//i.test(u))) return ''
+    if (!remotes.some(isGitHubRemote)) return ''
+    const candidates = this.#githubProxies()
     const now = Date.now()
-    if (this.#proxyCache && now - this.#proxyCache.at < PROXY_TTL) {
+    if (this.#proxyCache && now - this.#proxyCache.at < PROXY_TTL && candidates.includes(this.#proxyCache.prefix)) {
       const {prefix} = this.#proxyCache
       this.#log(`沿用刚测过的线路：${prefix || '直连'}`)
       return prefix
     }
-
-    const configured = cfg.get('base.githubReverseProxy') ? cfg.get('base.githubProxyUrl') : ''
-    const list = [
-      '',
-      ...(cfg.get('backup.githubProxies') || DEFAULT_PROXIES),
-      configured,
-    ]
-    // 去重 + 统一带上结尾斜杠
-    const candidates = [...new Set(list.map((p) => {
-      const s = String(p ?? '').trim()
-      if (!s) return ''
-      return s.endsWith('/') ? s : `${s}/`
-    }))]
 
     this.#log(`测试 ${candidates.length} 条线路的速度`)
     const probes = await Promise.all(candidates.map((prefix) => this.#probeProxy(prefix)))
@@ -1349,7 +1372,7 @@ export default class BackupService extends Service {
    * @param {string} [proxy] 反代前缀，空串表示直连
    */
   #proxyUrl(repoUrl, proxy = '') {
-    if (!proxy || !/github\.com/.test(repoUrl)) return repoUrl
+    if (!proxy || !isGitHubRemote(repoUrl)) return repoUrl
     return `${proxy}${repoUrl}`
   }
 
