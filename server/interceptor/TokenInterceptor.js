@@ -133,6 +133,8 @@ export default class TokenInterceptor extends Interceptor {
           let redisKey = Constant.REDIS_PREFIX + 'access-token:' + token
           let redisToken = await redis.get(redisKey)
           if (redisToken && this.#verify(redisToken)) {
+            // 只在正式会话校验成功后供传输记录做归属校验，不向前端暴露。
+            req.guobaToken = token
             // 令牌续期：面板还在用就别让它掉线。
             // 续期失败绝不能影响本次放行，所以整个动作自己吞掉异常
             // （见 #renewToken），并且不 await —— 副作用不该拖慢请求。

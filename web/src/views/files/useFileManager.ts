@@ -10,9 +10,13 @@
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
+import {useResumableUpload} from '@/composables/useResumableUpload'
+import {useTransfers} from '@/composables/useTransfers'
+import {writeText} from '@/utils/clipboard'
 import {
   apiCreateMediaTicket,
   apiFileCreate,
+  apiFileContext,
   apiFileDelete,
   apiFileDeleteBatch,
   apiFileDirSize,
@@ -59,6 +63,15 @@ export interface DirSize {
 }
 
 export function useFileManager() {
+  const transfers=useTransfers()
+  const resumableUpload=useResumableUpload()
+  const context=ref<{root:string;separator:string;verified:boolean;recycleBin?:{enabled:boolean}}|null>(null)
+  async function copyPath(rel=currentPath.value){
+    const c=context.value
+    const text=c ? (rel?c.root.replace(/[\\/]+$/,'')+c.separator+rel.split('/').join(c.separator):c.root) : rel||'.'
+    if(await writeText(text)) message.success(c?'已复制完整路径':'已复制相对路径')
+    else message.error('复制失败，请检查浏览器剪贴板权限')
+  }
   const mediaTicket = ref('')
   let ticketTimer: number | undefined
 
@@ -180,17 +193,28 @@ export function useFileManager() {
     return currentPath.value ? `${currentPath.value}/${name}` : name
   }
 
+  let listSeq = 0
+  let listedPath = ''
+  let previewSeq = 0
   async function load() {
-    if (loading.value) return
+    const requested = currentPath.value
+    const seq = ++listSeq
     loading.value = true
-    // 列表换了，之前勾中的名字就不再有意义；留着会在下一次批量删除时误删同名项
     clearSelection()
+    if (requested !== listedPath) {
+      list.value = []
+      previewSeq++
+      viewOpen.value = false
+    }
     try {
-      list.value = await apiFileList(currentPath.value)
-    } catch {
-      // showError 已关，错误在具体操作里露
+      const data = await apiFileList(requested)
+      if (seq !== listSeq || requested !== currentPath.value) return
+      list.value = data
+      listedPath = requested
+    } catch (err: any) {
+      if (seq === listSeq && requested === currentPath.value) message.error(err?.message || '读取目录失败，请重试')
     } finally {
-      loading.value = false
+      if (seq === listSeq) loading.value = false
     }
   }
 
@@ -208,6 +232,8 @@ export function useFileManager() {
       load()
       return
     }
+    const directory = currentPath.value
+    const seq = ++previewSeq
     const rel = joinPath(f.name)
     if (isImage(f.name)) {
       viewMode.value = 'image'
@@ -220,6 +246,7 @@ export function useFileManager() {
     }
     try {
       const data = await apiFileRead(rel)
+      if (seq !== previewSeq || directory !== currentPath.value) return
       viewMode.value = 'text'
       viewPath.value = rel
       viewName.value = f.name
@@ -227,6 +254,7 @@ export function useFileManager() {
       editing.value = false
       viewOpen.value = true
     } catch (e: any) {
+      if (seq !== previewSeq || directory !== currentPath.value) return
       message.error(e?.message ?? '读取失败')
     }
   }
@@ -234,9 +262,12 @@ export function useFileManager() {
   /** 「编辑」入口：直接进文本编辑态 */
   async function onEdit(f: FsFile) {
     if (f.isDir) return
+    const directory = currentPath.value
+    const seq = ++previewSeq
     const rel = joinPath(f.name)
     try {
       const data = await apiFileRead(rel)
+      if (seq !== previewSeq || directory !== currentPath.value) return
       viewMode.value = 'text'
       viewPath.value = rel
       viewName.value = f.name
@@ -244,15 +275,18 @@ export function useFileManager() {
       editing.value = true
       viewOpen.value = true
     } catch (e: any) {
+      if (seq !== previewSeq || directory !== currentPath.value) return
       message.error(e?.message ?? '读取失败')
     }
   }
 
   async function savePreview() {
+    const target = viewPath.value
+    const content = viewContent.value
     saving.value = true
     try {
-      await apiFileSave({ path: viewPath.value, content: viewContent.value })
-      viewOpen.value = false
+      await apiFileSave({ path: target, content })
+      if (viewPath.value === target) viewOpen.value = false
       message.success('已保存')
       load()
     } catch {
@@ -319,15 +353,17 @@ export function useFileManager() {
   /* ---------------- 删除 ---------------- */
 
   function confirmDelete(f: FsFile) {
+    const target = joinPath(f.name)
+    const recycle=context.value?.recycleBin?.enabled!==false
     Modal.confirm({
       title: f.isDir ? `删除文件夹「${f.name}」？` : `删除文件「${f.name}」？`,
-      content: f.isDir ? '文件夹里的内容会一起删掉，且不可恢复。' : '删除后不可恢复。',
+      content: context.value?.recycleBin?.enabled!==false ? '将移入回收站，可从「回收站」恢复；容量不足时不会删除。' : '回收站已关闭，删除后不可恢复。',
       okText: '删除',
       okType: 'danger',
       cancelText: '取消',
       async onOk() {
         try {
-          await apiFileDelete(joinPath(f.name))
+          await apiFileDelete(target,recycle)
           message.success('已删除')
           load()
         } catch {
@@ -345,19 +381,19 @@ export function useFileManager() {
    */
   function confirmBatchDelete() {
     const names = [...selectedNames.value]
+    const paths = names.map(joinPath)
+    const recycle=context.value?.recycleBin?.enabled!==false
     if (!names.length) return
     const dirCount = list.value.filter((f) => selected.value.has(f.name) && f.isDir).length
     Modal.confirm({
       title: `删除选中的 ${names.length} 项？`,
-      content: dirCount
-        ? `其中 ${dirCount} 个文件夹，里面的内容会一起删掉，且不可恢复。`
-        : '删除后不可恢复。',
+      content: (dirCount ? `其中 ${dirCount} 个文件夹。` : '') + (context.value?.recycleBin?.enabled!==false ? '移入回收站，可恢复；容量不足的项会保留原文件。' : '回收站已关闭，删除后不可恢复。'),
       okText: '删除',
       okType: 'danger',
       cancelText: '取消',
       async onOk() {
         try {
-          const res = await apiFileDeleteBatch(names.map((n) => joinPath(n)))
+          const res = await apiFileDeleteBatch(paths,recycle)
           if (res.failed.length) {
             message.warning(
               `已删除 ${res.deleted.length} 项，${res.failed.length} 项没删成：${res.failed[0].message}`,
@@ -384,19 +420,13 @@ export function useFileManager() {
   }
 
   async function uploadFiles(files: File[]) {
+    const target=currentPath.value
     uploading.value = true
     try {
-      const fd = new FormData()
-      fd.set('path', currentPath.value)
-      for (const f of files) fd.append('files', f)
-      const data = await apiFileUpload(fd)
-      message.success(`已上传 ${data.saved.length} 个文件`)
-      load()
-    } catch {
-      // 错误已由请求层弹出
-    } finally {
-      uploading.value = false
-    }
+      const saved = await resumableUpload(files,'file',target)
+      message.success(`已上传 ${saved.length} 个文件`)
+    } catch (err) {message.warning((err as Error).message)}
+    finally {uploading.value=false;void load()}
   }
 
   function onDirChange(e: Event) {
@@ -414,46 +444,17 @@ export function useFileManager() {
    * 一次几百个文件塞进一个请求容易超时，所以按 50 个一批发。
    */
   async function uploadDirFiles(files: File[]) {
-    const BATCH = 50
-    const total = files.length
-    const tipKey = 'guoba-upload-dir'
-    let done = 0
-    let failed = ''
-    uploading.value = true
-    uploadHint.value = `0/${total}`
+    const target=currentPath.value
+    uploading.value=true
     try {
-      for (let i = 0; i < total; i += BATCH) {
-        const batch = files.slice(i, i + BATCH)
-        const relPaths = batch.map((f) => {
-          const rel = (f as File & {webkitRelativePath?: string}).webkitRelativePath
-          return rel || f.name
-        })
-        const fd = new FormData()
-        fd.set('path', currentPath.value)
-        fd.set('relPaths', JSON.stringify(relPaths))
-        for (const f of batch) fd.append('files', f)
-        const data = await apiFileUpload(fd)
-        done += data.saved.length
-        uploadHint.value = `${done}/${total}`
-        message.loading({content: `正在上传文件夹 ${done}/${total}…`, key: tipKey, duration: 0})
-      }
-      message.success({content: `已上传 ${done} 个文件`, key: tipKey})
-      load()
-    } catch (e) {
-      failed = (e as Error)?.message ?? ''
-      // 中途失败时前面的批次已经落盘了，刷新让主人看到实际结果
-      message.error({content: failed ? `上传中断：${failed}` : '上传中断', key: tipKey})
-      load()
-    } finally {
-      uploading.value = false
-      uploadHint.value = ''
-    }
+      const saved=await resumableUpload(files,'file',target,n=>{uploadHint.value=`${n}/${files.length}`},true)
+      message.success(`已上传 ${saved.length} 个文件`)
+    } catch(err){message.warning((err as Error).message)}
+    finally{uploading.value=false;uploadHint.value='';void load()}
   }
 
   function downloadUrl(f: FsFile) {
-    return f.isDir
-      ? fileDownloadDirUrl(joinPath(f.name), mediaTicket.value)
-      : fileDownloadUrl(joinPath(f.name), mediaTicket.value)
+    return f.isDir ? fileDownloadDirUrl(joinPath(f.name),mediaTicket.value) : fileDownloadUrl(joinPath(f.name),mediaTicket.value)
   }
 
   /** 当前目录整个打包下载（根目录也能下，包名会是 Yunzai.zip） */
@@ -473,14 +474,19 @@ export function useFileManager() {
    * 下载当前整个目录。这个按钮离「刷新」很近，在根目录上点下去就是十几 G，
    * 所以先问一句。指向某个目录的下载是用户自己点的，不用再确认。
    */
+  async function downloadFile(f:FsFile){
+    try{await refreshTicket();await transfers.download(f.isDir?'dir':'file',joinPath(f.name),f.name+(f.isDir?'.zip':''),downloadUrl(f))}catch{}
+  }
+
   function downloadCurrent() {
     Modal.confirm({
       title: `打包下载「${currentPath.value || 'Yunzai 根目录'}」？`,
       content: '把目录打成 zip 边打边传，大目录要传很久，可随时取消。',
       okText: '开始下载',
       cancelText: '取消',
-      onOk() {
-        triggerDownload(currentZipUrl.value)
+      async onOk() {
+        await refreshTicket()
+        await transfers.download('dir',currentPath.value,(currentPath.value.split('/').pop()||'Yunzai')+'.zip',currentZipUrl.value)
       },
     })
   }
@@ -534,12 +540,15 @@ export function useFileManager() {
 
   onMounted(async () => {
     await refreshTicket()
+    try{context.value=await apiFileContext()}catch{}
     await load()
     // 票据 5 分钟过期，停留久了要换一张
     ticketTimer = window.setInterval(refreshTicket, TICKET_REFRESH_MS)
   })
 
   onBeforeUnmount(() => {
+    listSeq++
+    previewSeq++
     if (ticketTimer) window.clearInterval(ticketTimer)
     ticketTimer = undefined
   })
@@ -547,6 +556,9 @@ export function useFileManager() {
   return {
     vm: reactive({
       currentPath,
+      copyPath,
+      context,
+      downloadFile,
       list,
       loading,
       breadcrumbs,

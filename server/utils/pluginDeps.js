@@ -54,7 +54,7 @@ export function packageBaseName(spec) {
  * @param {(text: string, level?: string) => void} io.log
  * @return {Promise<{name: string, ran: boolean, ok: boolean, reason: string, readme: object}>}
  */
-export async function installPluginDeps(root, name, {spawnLogged, log}) {
+export async function installPluginDeps(root, name, {spawnLogged, log, deferInstall = false}) {
   const out = {name, ran: false, ok: true, reason: '', readme: {accepted: [], rejected: []}}
   if (!PLUGIN_NAME_RE.test(name)) return {...out, ok: false, reason: '插件名不合法'}
   const dir = path.join(root, 'plugins', name)
@@ -84,7 +84,11 @@ export async function installPluginDeps(root, name, {spawnLogged, log}) {
   for (const line of readme.rejected) log(`${name}：忽略 README 命令 ${line}`, 'warn')
   const filter = `./plugins/${name}`
 
-  if (pkg) {
+  if (pkg && deferInstall) {
+    out.deferred = true
+    log(`${name}：依赖已排队，所有插件落地后统一安装`)
+  }
+  if (pkg && !deferInstall) {
     out.ran = true
     log(`${name}：安装 package.json 依赖`)
     const res = await spawnLogged(PNPM, [
@@ -106,7 +110,7 @@ export async function installPluginDeps(root, name, {spawnLogged, log}) {
     out.ran = true
     log(`${name}：README 补充依赖 ${supplements.join('、')}`)
     const res = await spawnLogged(PNPM, [
-      '--filter', filter, 'add', '--save-prod', ...supplements,
+      '--filter', filter, 'add', '--save-prod', ...(deferInstall ? ['--lockfile-only'] : []), ...supplements,
     ], {cwd: root, shell: NEED_SHELL})
     if (res.code !== 0) {
       out.ok = false
@@ -116,7 +120,7 @@ export async function installPluginDeps(root, name, {spawnLogged, log}) {
   if (!pkg && readme.packages.length) {
     out.ran = true
     log(`${name}：没有 package.json，README 依赖安装到 Yunzai 根`, 'warn')
-    const res = await spawnLogged(PNPM, ['add', '-w', '--save-prod', ...readme.packages], {
+    const res = await spawnLogged(PNPM, ['add', '-w', '--save-prod', ...(deferInstall ? ['--lockfile-only'] : []), ...readme.packages], {
       cwd: root, shell: NEED_SHELL,
     })
     if (res.code !== 0) {

@@ -16,23 +16,28 @@ const logs = ref<BackupLog[]>([])
 let cursor = -1
 let timer: number | undefined
 let pulling = false
+let requestSeq = 0
 /** 有几个组件在用，都卸载了就停轮询 */
 let refs = 0
 
 async function pull() {
   if (pulling) return
   pulling = true
+  const seq = ++requestSeq
   try {
-    const data = await apiBackupTask(cursor)
+    let data = await apiBackupTask(cursor)
+    if (seq !== requestSeq) return
+    if (data.task?.id && task.value?.id !== data.task.id && cursor >= 0) data = await apiBackupTask(-1)
+    if (seq !== requestSeq) return
+    if (data.task?.id !== task.value?.id) logs.value = []
     task.value = data.task
-    if (data.logs?.length) logs.value.push(...data.logs)
+    if (data.logs?.length) logs.value = [...logs.value, ...data.logs].slice(-2000)
     cursor = data.cursor ?? cursor
     if (!data.task || data.task.done) stop()
   } catch {
-    // 后端重启 / 断网：停掉轮询，不刷一屏错误提示
-    stop()
+    // 暂时断网时保留状态，下轮自动重试，不把仍在服务器运行的任务卡成静止。
   } finally {
-    pulling = false
+    if (seq === requestSeq) pulling = false
   }
 }
 
@@ -55,15 +60,19 @@ export function useBackupTask() {
 
   /** 进页面时拉一次：可能有别的浏览器标签或定时任务正在跑 */
   async function refresh() {
+    requestSeq++
+    pulling = false
     cursor = -1
     logs.value = []
+    start()
     await pull()
-    if (task.value && !task.value.done) start()
   }
 
   /** create / restore 接口返回的就是任务初态，直接接上 */
   function begin(res: { task: BackupTask | null; logs: BackupLog[]; cursor: number }) {
-    logs.value = res.logs ?? []
+    requestSeq++
+    pulling = false
+    logs.value = (res.logs ?? []).slice(-2000)
     cursor = res.cursor ?? -1
     task.value = res.task
     start()

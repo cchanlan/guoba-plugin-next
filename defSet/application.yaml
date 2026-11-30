@@ -9,10 +9,20 @@ base:
   loginInGroup: false
   # 是否只发送自定义地址
   onlyCustomAddress: false
-  # 是否启用Github反代
-  githubReverseProxy: false
-  # Github反代地址
-  githubProxyUrl: ""
+  # 安装插件和备份还原共用的 GitHub 线路（插件配置 → GitHub 反代）
+  githubProxy:
+    # auto 自动测速择优（含直连，缓存5分钟）；manual 手动指定；direct 直连
+    mode: auto
+    # 手动指定的反代前缀，例如 https://example.com/；不填仓库地址
+    url: ""
+    # 自动/实时测速候选，最多20条。直连始终参与；留空数组则只测直连及手填地址
+    candidates:
+      - https://github.akams.cn/
+      - https://ghfast.top/
+      - https://gh-proxy.com/
+      - https://ghproxy.net/
+      - https://github.moeyy.xyz/
+      - https://hub.gitmirror.com/
   # Git安装白名单，只允许从这些域名安装插件
   gitInstallWhitelist:
     - github.com
@@ -84,16 +94,6 @@ backup:
   keep: 5
   # 定时备份要备份哪些条目（条目 key 列表，留空则备份页面上默认勾选的那批）
   keys: []
-  # 还原时 clone 插件用的 GitHub 反代候选。
-  # 开始 clone 之前会把这些线路连「直连」一起测一遍速（探 git 的 refs 接口，6 秒超时），
-  # 挑最快的那条用，结果缓存 5 分钟。留空则只用直连。
-  githubProxies:
-    - https://github.akams.cn/
-    - https://ghfast.top/
-    - https://gh-proxy.com/
-    - https://ghproxy.net/
-    - https://github.moeyy.xyz/
-    - https://hub.gitmirror.com/
 
 # 日志文件清理（清的是 Yunzai 的 logs 目录，跟面板里「清空」按钮清内存缓冲是两回事）
 log:
@@ -156,3 +156,13 @@ theme:
   backgrounds:
     dark: ""
     light: ""
+
+# 文件管理安全工具（配置保存后立即用于后续操作）
+fileManager:
+  recycleBin:
+    enabled: true
+    # 满时拒绝移入，不自动清空、不降级为永久删除
+    maxMiB: 2048
+  resumableUploads:
+    # 暂存预算按每文件3倍预留（分片、合并、目标暂存），不足拒绝新会话
+    maxMiB: 8192

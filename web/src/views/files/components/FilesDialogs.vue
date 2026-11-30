@@ -20,6 +20,7 @@ defineProps<{ vm: FileManager }>()
     :footer="null"
     destroy-on-close
   >
+    <a-button size="small" type="text" @click="vm.copyPath(vm.viewPath)"><GIcon icon="ant-design:copy-outlined" :size="13" />复制文件路径</a-button>
     <div class="g-files-preview">
       <template v-if="vm.viewMode === 'image'">
         <img :src="vm.fileUrl(vm.viewPath)" :alt="vm.viewName" class="g-files-img" />

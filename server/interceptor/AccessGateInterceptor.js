@@ -13,6 +13,7 @@ import { normalizeAuthPath } from '../utils/authPath.js'
 /** 需要二级密码的功能 */
 const PROTECTED = [
   /^\/api\/file(\/|$)/,
+  /^\/api\/transfer(\/|$)/,
   /^\/api\/data(\/|$)/,
   /^\/api\/term(\/|$)/,
   /^\/api\/chat(\/|$)/,

@@ -1,4 +1,4 @@
-import { del, get, post, put, type RequestOptions } from './request'
+import { del, get, post, put, upload, type UploadOptions, type RequestOptions } from './request'
 import { API_BASE } from '@/utils/env'
 import type { DeviceCredential } from '@/utils/device'
 import type { ThemePayload, ThemeSettings } from '@/theme/config'
@@ -294,10 +294,7 @@ export const apiPluginUpdateCheck = (names?: string[]) =>
 
 /** 起更新任务 */
 export const apiPluginUpdateRun = (body: {
-  names: string[]
-  mode?: 'safe' | 'stash' | 'force'
-  npmInstall?: boolean
-  restart?: boolean
+  previewToken: string
 }) => post<PluginUpdateTaskState>('/plugin/update/run', body)
 
 /** 任务状态 + 增量日志 */
@@ -1516,21 +1513,21 @@ export const apiFileRename = (body: { path: string; newName: string }) =>
   post<{ ok: boolean }>('/file/rename', body)
 
 /** 删除（递归） */
-export const apiFileDelete = (path: string) => post<{ ok: boolean }>('/file/delete', { path })
+export const apiFileDelete = (path: string, recycle?:boolean) => post<{ ok: boolean }>('/file/delete', { path,recycle })
 
 /**
  * 批量删除。逐项删，单项失败不打断整单，
  * 所以返回里既要有删掉的，也要有没删成的（path + 原因）。
  */
-export const apiFileDeleteBatch = (paths: string[]) =>
+export const apiFileDeleteBatch = (paths: string[], recycle?:boolean) =>
   post<{ deleted: string[]; failed: Array<{ path: string; message: string }> }>(
     '/file/delete-batch',
-    { paths },
+    { paths,recycle },
   )
 
 /** 上传：FormData 带 path 字段 + 文件，走 multipart（同消息记录发图） */
-export const apiFileUpload = (fd: FormData) =>
-  post<{ ok: boolean; saved: string[] }>('/file/upload', fd)
+export const apiFileUpload = (fd: FormData, options?: UploadOptions) =>
+  upload<{ ok: boolean; saved: string[] }>('/file/upload', fd, options)
 
 /** 下载地址，token 走 query 才能直接写进 <a href> */
 /** 文件下载地址（用短期媒体票据，不放登录令牌） */
@@ -1667,7 +1664,9 @@ export interface BackupFile {
   name: string
   size: number
   mtime: number
-  /** 读不出 manifest（包坏了或不是锅巴的包）时为 null */
+  /** 读取失败的中文提示，详细原因仅记录服务端日志 */
+  readError?: string
+  /** 清单读取失败时为 null，不能仅据此断言备份包损坏 */
   summary: {
     note: string
     createdAt: string
@@ -1850,19 +1849,13 @@ export const apiBackupInspect = (file: string) => get<BackupInspect>('/backup/in
 
 /** 开始还原，返回任务初态 */
 export const apiBackupRestore = (body: {
-  file: string
-  keys: string[]
-  plugins?: string[]
-  /** 插件名 → 用户手动指定的 manifest 候选 URL；缺省为自动 fallback */
-  cloneRemotes?: Record<string, string>
-  autoNpmInstall?: boolean
-  autoRestart?: boolean
+  previewToken: string
 }) => post<{ task: BackupTask | null; logs: BackupLog[]; cursor: number }>('/backup/restore', body)
 
 export const apiBackupRemove = (file: string) => post<boolean>('/backup/remove', { file })
 
 /** 上传外部备份包：FormData 的 files 字段，走 multipart */
-export const apiBackupUpload = (fd: FormData) => post<string[]>('/backup/upload', fd)
+export const apiBackupUpload = (fd: FormData, options?: UploadOptions) => upload<string[]>('/backup/upload', fd, options)
 
 export const apiBackupSettings = () => get<BackupSettings>('/backup/settings')
 
@@ -1882,3 +1875,37 @@ export const apiCreateMediaTicket = (scope: 'chat' | 'backup' | 'file') =>
 
 export * from './miao'
 export { request, get, post, put, del } from './request'
+
+/* ---------------- GitHub 安装/还原统一反代 ---------------- */
+export interface GithubProxySettings {
+  mode: 'auto' | 'manual' | 'direct'
+  url: string
+  candidates: string[]
+}
+export interface GithubProxyReport {
+  testedAt: string
+  results: Array<{prefix: string; ok: boolean; ms: number | null; reason: string}>
+}
+export const apiTestGithubProxy = (settings: GithubProxySettings) =>
+  post<GithubProxyReport>('/plugin/update/proxy-test', {settings})
+
+export interface TransferItem {
+  id: string; label: string; kind: string; status: string; loaded: number; total: number | null
+  speed: number; startAt: number; updatedAt: number; endAt: number; error: string
+}
+export const apiCreateTransfer = (body: {kind: 'file' | 'dir' | 'backup'; target: string; label: string}) =>
+  post<TransferItem>('/transfer/create',body)
+export const apiTransferList = () => get<TransferItem[]>('/transfer/list',undefined,{showError:false})
+export const apiCancelTransfer = (id: string) => post<boolean>('/transfer/cancel',{id})
+export const apiFileContext = () => get<{root: string; separator: string; verified: boolean;recycleBin:{enabled:boolean}}>('/file/context')
+export interface PluginInstallState {
+  task: null | {id: string; phase: string; done: boolean; error: string; total: number; current: number
+    result: {installed: string[]; skipped: Array<{name: string; reason: string}>; failed: Array<{name: string; reason: string}>
+      pluginDeps: Array<{name: string; ok: boolean; reason: string}>; deps: null | {ok: boolean; reason: string}; restarted: boolean}}
+  logs: Array<{seq: number; text: string; level: string}>
+}
+export const apiInstallPlugins = (body: {links: string[]; autoNpmInstall: boolean; autoRestart: boolean}) => post<PluginInstallState>('/plugin/install/batch',body)
+export const apiPluginInstallTask = () => get<PluginInstallState>('/plugin/install/task',undefined,{showError:false})
+export const apiPluginInstallCancel = () => post<boolean>('/plugin/install/cancel')
+
+export const apiClearTransfers = () => post<boolean>('/transfer/clear')

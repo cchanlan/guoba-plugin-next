@@ -1,15 +1,24 @@
+import {inspectRestoreTargets,RestorePreviewStore} from '../../utils/restorePreview.js'
+import {MANAGED_DIRS,isManaged} from '../../utils/managedStorage.js'
 import fs from 'node:fs'
 import path from 'node:path'
+import {randomUUID} from 'node:crypto'
+import {FileBoundary} from '../../utils/fileBoundary.js'
 import {spawn} from 'node:child_process'
 import YAML from 'yaml'
-import {GuobaError, Service} from '#guoba.framework'
+import {autowired, GuobaError, Service} from '#guoba.framework'
 import {_paths, cfg} from '#guoba.platform'
-import {ZipWriter, readEntries, readEntryBuffer, extractEntry, safeJoin} from '../../utils/zip.js'
-import {installPluginDeps, NEED_SHELL, PLUGIN_NAME_RE, PNPM} from '../../utils/pluginDeps.js'
+import {ZipWriter, readEntries, extractEntry, safeJoin} from '../../utils/zip.js'
+import {NEED_SHELL, PLUGIN_NAME_RE, PNPM} from '../../utils/pluginDeps.js'
 import {
   discoverTarget, discoverPlain, repoInfo, sanitizeRemote, shouldSkipName,
   gitArgs, DISCOVER_LIMITS, GIT_DIR_REL, GIT_SKIP_RE, sanitizeGitConfig,
 } from '../../utils/backupDiscover.js'
+
+import {readBackupManifest, BACKUP_MANIFEST_VERSION as MANIFEST_VERSION} from '../../utils/backupManifest.js'
+import {readProxySettings} from '../../utils/githubProxy.js'
+import {prepareBatchDeps} from '../../utils/pluginInstallFlow.js'
+import {decodeUploadName} from '../../utils/uploadName.js'
 
 /** 备份包放这儿（Yunzai 根的相对路径） */
 const BACKUP_DIR = 'data/guoba/backups'
@@ -21,8 +30,6 @@ const PENDING_DIR = '.pending-restore'
 const FILES_PREFIX = 'files/'
 /** manifest 在包里的名字 */
 const MANIFEST_NAME = 'manifest.json'
-/** manifest 格式版本，以后改结构了靠它拒绝不认识的包 */
-const MANIFEST_VERSION = 1
 
 /** scan 结果缓存多久（毫秒）。实测全量扫一遍 2 秒，够用了 */
 const SCAN_TTL = 60 * 1000
@@ -53,31 +60,6 @@ const DEP_NAME_RE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i
 /** README 安装命令只认这些包管理器和动作，绝不执行原始 shell */
 const SAFE_INSTALL_MANAGERS = new Set(['pnpm', 'npm', 'cnpm', 'yarn'])
 const SAFE_INSTALL_ACTIONS = new Set(['install', 'i', 'add'])
-
-/**
- * GitHub 反代候选（还原前会连直连一起测速，挑最快的）。
- *
- * 都是前缀式用法：`https://<反代>/https://github.com/user/repo.git`。用户可以在
- * `config/application.yaml` 的 `backup.githubProxies` 里改这份名单。
- */
-const DEFAULT_PROXIES = [
-  'https://ghproxy.1888866.xyz/',
-  'https://gh-proxy.com/',
-  'https://ui.ghproxy.cc/',
-  'https://gitwarp.com/',
-  'https://gh.jasonzeng.dev/',
-  'https://github.akams.cn/',
-  'https://ghfast.top/',
-  'https://ghproxy.net/',
-  'https://github.moeyy.xyz/',
-  'https://hub.gitmirror.com/',
-]
-/** 测速探针：拿 `git ls-remote` 探一个极小的仓库，走的就是真实 clone 的那条路 */
-const PROXY_PROBE_REPO = 'https://github.com/octocat/Hello-World.git'
-/** 单条线路的测速超时 */
-const PROXY_TIMEOUT = 6000
-/** 测速结果缓存多久，免得连续还原每次都花几秒重测 */
-const PROXY_TTL = 5 * 60 * 1000
 
 /**
  * **还原时**这些字段保持本机原样，其它一切照常覆盖。
@@ -151,10 +133,12 @@ export default class BackupService extends Service {
    */
   constructor(guobaApp, root) {
     super(guobaApp)
-    this.root = root || _paths.root
+    this.boundary = new FileBoundary(root || _paths.root)
+    this.root = this.boundary.root
     this.backupDir = path.join(this.root, BACKUP_DIR)
     /** 扫描和打包都要跳过备份目录自己，否则备份会把上一次的包卷进来 */
-    this.excludes = new Set([this.backupDir])
+    this.previews=new RestorePreviewStore(this.boundary,this.backupDir)
+    this.excludes = new Set([this.backupDir,...MANAGED_DIRS.map(p=>path.join(this.root,p))])
 
     /** @type {Map<string, string[]>} 相对路径 → 还原时保持本机原样的字段 */
     this.keepLocal = new Map([
@@ -164,13 +148,62 @@ export default class BackupService extends Service {
 
     // 装上锅巴就把备份目录建出来：文件管理里能直接看见，也方便把别处拿来的包丢进去
     try {
-      fs.mkdirSync(this.backupDir, {recursive: true})
+      this.#ensureBackupDir()
     } catch (err) {
       logger.warn(`[Guoba] 创建备份目录失败：${err.message}`)
     }
 
+    this.#loadTaskState()
+
     /** 热重载后旧实例的 job 还挂在 node-schedule 上，applySchedule 第一步就会撤掉 */
     this.applySchedule().catch((err) => logger.error('[Guoba] 备份定时任务启动失败：', err))
+  }
+
+  #ensureBackupDir() {
+    this.boundary.mkdirParents(this.backupDir)
+    this.boundary.openDir(this.backupDir).close()
+  }
+
+  #persistTimer = null
+  #stateFile() { return path.join(this.backupDir, '.task-state.json') }
+  #persistTask(force = false) {
+    if (!this.#task) return
+    if (!force) {
+      if (!this.#persistTimer) {
+        this.#persistTimer = setTimeout(() => {this.#persistTimer = null; this.#persistTask(true)}, 500)
+        this.#persistTimer.unref?.()
+      }
+      return
+    }
+    if (this.#persistTimer) clearTimeout(this.#persistTimer)
+    this.#persistTimer = null
+    const file = this.#stateFile()
+    const tmp = `${file}.${randomUUID()}.tmp`
+    try {
+      this.#ensureBackupDir()
+      fs.writeFileSync(tmp, JSON.stringify({task:this.#task,logs:this.#logs,seq:this.#seq}), {flag:'wx',mode:0o600})
+      fs.renameSync(tmp, file)
+    } catch (err) {
+      logger.warn(`[Guoba] 备份任务状态保存失败：${err.code || err.message}`)
+    } finally {
+      try { fs.rmSync(tmp, {force:true}) } catch {}
+    }
+  }
+  #loadTaskState() {
+    try {
+      const file = safeJoin(this.root, path.relative(this.root,this.#stateFile()).split(path.sep).join('/'))
+      if (!file || !fs.existsSync(file) || fs.statSync(file).size > 16 * 1024 * 1024) return
+      const state = JSON.parse(fs.readFileSync(file,'utf8'))
+      if (!state.task || !['create','restore'].includes(state.task.type)) return
+      this.#task = state.task
+      this.#logs = Array.isArray(state.logs) ? state.logs.slice(-MAX_LOGS) : []
+      this.#seq = Number.isSafeInteger(state.seq) ? state.seq : this.#logs.length
+      if (!this.#task.done) {
+        Object.assign(this.#task,{phase:'error',done:true,error:'Bot 已重启，上次备份或还原已中断；请核对文件后重新开始',endAt:Date.now()})
+        this.#log(this.#task.error,'error')
+        this.#persistTask(true)
+      }
+    } catch (err) { logger.warn(`[Guoba] 读取备份任务记录失败：${err.message}`) }
   }
 
   #scanCache = null
@@ -181,8 +214,7 @@ export default class BackupService extends Service {
   #canceled = false
   /** @type {Set<import('node:child_process').ChildProcess>} 正在跑的子进程，取消时要杀掉 */
   #running = new Set()
-  /** @type {{prefix: string, at: number}|null} 上次测速选中的反代，见 {@link PROXY_TTL} */
-  #proxyCache = null
+  githubProxyService = autowired('githubProxyService')
   /**
    * 调度注册代次。applySchedule 要动态 import，热重载 / 连点保存时旧调用可能比新调用晚返回；
    * 只允许最后一代真正挂 job。
@@ -257,18 +289,24 @@ export default class BackupService extends Service {
   /** 备份目录里的包，新的在前 */
   list() {
     if (!fs.existsSync(this.backupDir)) return []
+    this.boundary.openDir(this.backupDir).close()
     const out = []
     for (const name of fs.readdirSync(this.backupDir)) {
       if (!PACK_NAME_RE.test(name)) continue
       const abs = path.join(this.backupDir, name)
       let st
       try {
-        st = fs.statSync(abs)
+        st = this.boundary.stat(abs)
       } catch {
         continue
       }
-      if (!st.isFile()) continue
-      out.push({name, size: st.size, mtime: st.mtimeMs, summary: this.#quickSummary(abs)})
+      if (!st.isFile() || st.nlink !== 1) continue
+      try {
+        out.push({name, size: st.size, mtime: st.mtimeMs, summary: this.#quickSummary(abs)})
+      } catch (err) {
+        logger.warn(`[Guoba] 读取备份包 ${name} 失败：${err.message}`)
+        out.push({name, size: st.size, mtime: st.mtimeMs, summary: null, readError: '备份清单暂时无法读取，请重新读取；若仍失败，请检查包是否完整或锅巴版本是否兼容'})
+      }
     }
     out.sort((a, b) => b.mtime - a.mtime)
     return out
@@ -276,17 +314,10 @@ export default class BackupService extends Service {
 
   /** 列表里显示的一行摘要，读不出来就算了（包可能是坏的 / 别人的） */
   #quickSummary(abs) {
-    try {
-      const m = this.#readManifest(abs)
-      return {
-        note: m.note || '',
-        createdAt: m.createdAt || '',
-        entries: m.entries?.length ?? 0,
-        plugins: m.plugins?.length ?? 0,
-        totalSize: m.totalSize ?? 0,
-      }
-    } catch {
-      return null
+    const m = this.#readManifest(abs)
+    return {
+      note: m.note || '', createdAt: m.createdAt || '',
+      entries: m.entries.length, plugins: m.plugins.length, totalSize: m.totalSize ?? 0,
     }
   }
 
@@ -302,6 +333,8 @@ export default class BackupService extends Service {
     const abs = path.join(this.backupDir, clean)
     if (path.dirname(abs) !== this.backupDir) throw new GuobaError('备份包名不合法')
     if (!fs.existsSync(abs)) throw new GuobaError('备份包不存在')
+    const stat = this.boundary.stat(abs)
+    if (!stat.isFile() || stat.nlink !== 1) throw new GuobaError('请选择普通备份文件，不能通过链接访问')
     return abs
   }
 
@@ -322,32 +355,39 @@ export default class BackupService extends Service {
   async saveUpload(files) {
     const list = Array.isArray(files) ? files : (files ? [files] : [])
     if (!list.length) throw new GuobaError('没有收到文件')
-    fs.mkdirSync(this.backupDir, {recursive: true})
+    this.#ensureBackupDir()
     const saved = []
     const tempPaths = list.map((file) => file.path || file.filepath).filter(Boolean)
     try {
       for (const file of list) {
-        const origin = file.originalname || file.name || 'backup.zip'
+        const origin = decodeUploadName(file.originalname || file.name || 'backup.zip')
         if (!/\.zip$/i.test(origin)) throw new GuobaError('只支持 .zip 备份包')
         if (file.size > MAX_UPLOAD_SIZE) throw new GuobaError('备份包过大')
-        const name = this.#uniqueName(this.#safePackName(origin))
-        const dest = path.join(this.backupDir, name)
         const tmp = file.path || file.filepath
+        try { this.#readManifest(tmp) }
+        catch (err) { throw new GuobaError(`不是有效的锅巴备份包：${err.message}`) }
+        const partial = path.join(this.backupDir, `.upload-${randomUUID()}.partial`)
         try {
-          fs.renameSync(tmp, dest)
-        } catch {
-          // 跨设备 rename 会失败（upload_tmp 和备份目录可能不在一个挂载点）
-          fs.copyFileSync(tmp, dest)
-          fs.rmSync(tmp, {force: true})
+          try { fs.renameSync(tmp, partial) }
+          catch (err) {
+            if (err.code !== 'EXDEV') throw err
+            await fs.promises.copyFile(tmp, partial, fs.constants.COPYFILE_EXCL)
+            fs.rmSync(tmp, {force:true})
+          }
+          let name
+          for (;;) {
+            name = this.#uniqueName(this.#safePackName(origin))
+            try {
+              // 独占发布已验证的完整包，跨设备复制期间不暴露ZIP，不覆盖并发上传。
+              fs.linkSync(partial, path.join(this.backupDir, name))
+              fs.rmSync(partial, {force:true})
+              break
+            } catch (err) { if (err.code !== 'EEXIST') throw err }
+          }
+          saved.push(name)
+        } finally {
+          fs.rmSync(partial, {force:true})
         }
-        // 上传的包必须能读出 manifest，不然还原时才发现就晚了
-        try {
-          this.#readManifest(dest)
-        } catch (err) {
-          fs.rmSync(dest, {force: true})
-          throw new GuobaError(`不是有效的锅巴备份包：${err.message}`)
-        }
-        saved.push(name)
       }
       return saved
     } catch (err) {
@@ -375,19 +415,8 @@ export default class BackupService extends Service {
 
   /** 读包里的 manifest */
   #readManifest(abs) {
-    const {entries} = readEntries(abs)
-    const entry = entries.find((e) => e.name === MANIFEST_NAME)
-    if (!entry) throw new GuobaError('包里没有 manifest.json')
-    let manifest
-    try {
-      manifest = JSON.parse(readEntryBuffer(abs, entry).toString('utf8'))
-    } catch (err) {
-      throw new GuobaError(`manifest.json 解析失败：${err.message}`)
-    }
-    if (manifest?.version > MANIFEST_VERSION) {
-      throw new GuobaError(`备份包版本（v${manifest.version}）比当前锅巴新，请先升级锅巴`)
-    }
-    return manifest
+    try { return readBackupManifest(abs) }
+    catch (err) { throw new GuobaError(`无法读取备份清单：${err.message}`) }
   }
 
   /**
@@ -443,6 +472,7 @@ export default class BackupService extends Service {
     this.#startTask('create')
     const fileName = this.#uniqueName(`guoba-backup-${stamp()}.zip`)
     this.#task.file = fileName
+    this.#persistTask(true)
     // 不 await：接口立刻返回，前端轮询 /backup/task 看进度
     this.#runCreate(picked, note, fileName).catch((err) => this.#failTask(err))
     return this.taskStatus()
@@ -478,12 +508,14 @@ export default class BackupService extends Service {
     this.#task.totalBytes = totalBytes
     this.#log(`收集到 ${files.length} 个文件，共 ${fmtSize(totalBytes)}`)
 
-    fs.mkdirSync(this.backupDir, {recursive: true})
+    this.#ensureBackupDir()
     const dest = path.join(this.backupDir, fileName)
-    const zip = new ZipWriter(dest)
-    await zip.open()
+    // 未完成的 ZIP 不暴露给列表/预览；关闭并写完中央目录后原子改为正式包名。
+    const partial = `${dest}.partial`
+    const zip = new ZipWriter(partial)
     let ok = false
     try {
+      await zip.open()
       // manifest 放最前面：只读摘要时不用扫整个中央目录
       const manifest = {
         version: MANIFEST_VERSION,
@@ -528,6 +560,9 @@ export default class BackupService extends Service {
         throw new GuobaError(`有 ${failedFiles.length} 个文件打包失败，已取消生成不完整备份`)
       }
       const res = await zip.finalize()
+      this.#throwIfCanceled()
+      readBackupManifest(partial)
+      fs.renameSync(partial, dest)
       ok = true
       this.#task.packSize = res.bytes
       this.#log(`备份完成：${fileName}（${fmtSize(res.bytes)}）`)
@@ -538,7 +573,7 @@ export default class BackupService extends Service {
     } finally {
       if (!ok) {
         await zip.abort().catch(() => {})
-        fs.rmSync(dest, {force: true})
+        fs.rmSync(partial, {force: true})
       }
     }
   }
@@ -650,7 +685,7 @@ export default class BackupService extends Service {
       return
     }
     if (st.isSymbolicLink()) return
-    if (this.excludes.has(abs)) return
+    if (this.excludes.has(abs) || isManaged(path.relative(this.root,abs))) return
     if (st.isFile()) {
       // git 的 config 文件里存着明文凭证，不能原样进包。`.git/modules/<子模块>/config`
       // 也是同一种文件，同样要过一遍，见 #gitConfigBuffer
@@ -738,6 +773,29 @@ export default class BackupService extends Service {
    * @param {boolean} [opts.autoNpmInstall] 还原完是否在 Yunzai 根跑一次 `pnpm install`
    * @param {boolean} [opts.autoRestart] 全部完成后是否重启 Bot（依赖没装上时会跳过）
    */
+  async #buildPreview(options, page = {}) {
+    const abs=this.absOf(options.file),manifest=this.#readManifest(abs)
+    const picked=this.#normalizeKeys(options.keys),plugins=this.#normalizeKeys(options.plugins)
+    if(!picked.length&&!plugins.length)throw new GuobaError('没有勾选要还原的内容')
+    if(picked.some(key=>!manifest.entries.some(e=>e.key===key)))throw new GuobaError('所选条目已不在此备份包内')
+    const normalized={file:path.basename(abs),keys:[...picked].sort(),plugins:[...plugins].sort(),cloneRemotes:this.#normalizeCloneRemotes(options.cloneRemotes,plugins),autoNpmInstall:options.autoNpmInstall===true,autoRestart:options.autoRestart===true}
+    this.#validateCloneRemotes(normalized.cloneRemotes,new Map(manifest.plugins.map(p=>[p.name,p])))
+    return {options:normalized,result:await inspectRestoreTargets(this.boundary,abs,manifest,this.#restorePrefixes(manifest,picked),normalized,page)}
+  }
+  async previewRestore(options,owner) {
+    const {options:normalized,result}=await this.#buildPreview(options)
+    return this.previews.create(owner,normalized,result)
+  }
+  async previewRestorePage(token,owner,offset=0) {
+    const m=this.previews.read(token,owner),start=Math.max(0,Math.floor(Number(offset)||0))
+    const {result}=await this.#buildPreview(m.options,{offset:start,limit:100})
+    if(result.signature!==m.signature)throw new GuobaError('文件已变化，请重新预览')
+    return {token,expiresAt:m.expiresAt,...result}
+  }
+  async restoreFromPreview(token,owner) {
+    return this.previews.confirm(token,owner,async opts=>(await this.#buildPreview(opts)).result,opts=>this.restore(opts))
+  }
+
   async restore({file, keys, plugins = [], cloneRemotes = {}, autoNpmInstall = false, autoRestart = false} = {}) {
     const abs = this.absOf(file)
     const picked = this.#normalizeKeys(keys)
@@ -746,6 +804,7 @@ export default class BackupService extends Service {
     if (!picked.length && !wantPlugins.length) throw new GuobaError('没有勾选任何要还原的内容')
     this.#startTask('restore')
     this.#task.file = path.basename(abs)
+    this.#persistTask(true)
     this.#runRestore({
       abs, keys: picked, plugins: wantPlugins, cloneRemotes: selectedRemotes,
       autoNpmInstall, autoRestart,
@@ -774,6 +833,21 @@ export default class BackupService extends Service {
     const {entries} = readEntries(abs)
     const targets = entries.filter((e) =>
       e.name !== MANIFEST_NAME && matchAnyPrefix(e.name, prefixes))
+
+    let required = 0
+    for (const entry of targets) {
+      required += entry.size
+      const candidate = safeJoin(this.root, entry.name.slice(FILES_PREFIX.length))
+      if (candidate) {
+        const old = fs.lstatSync(candidate, {throwIfNoEntry:false})
+        if (old?.isFile()) required += old.size
+      }
+    }
+    let disk
+    try { disk = fs.statfsSync?.(this.root) } catch (err) { logger.warn(`[Guoba] 无法预估还原磁盘空间：${err.code || err.message}`) }
+    if (disk && required + 512 * 1024 * 1024 > disk.bavail * disk.bsize) {
+      throw new GuobaError('还原所需空间不足（含原文件备份），请清理磁盘后重试')
+    }
 
     // ---- 阶段一 / 二 / 插件依赖：每个插件按 clone → 解文件 → 安装依赖顺序处理 ----
     const byName = new Map((manifest.plugins ?? []).map((p) => [p.name, p]))
@@ -828,12 +902,13 @@ export default class BackupService extends Service {
     this.#task.bytes = 0
     this.#task.totalBytes = targets.reduce((s, e) => s + e.size, 0)
     this.#log(`待还原 ${targets.length} 个文件，共 ${fmtSize(this.#task.totalBytes)}`)
-    const bakDir = path.join(this.backupDir, `${RESTORE_BAK_PREFIX}${stamp()}`)
+    const bakDir = path.join(this.backupDir, `${RESTORE_BAK_PREFIX}${stamp()}-${randomUUID().slice(0, 8)}`)
     result.backupDir = path.relative(this.root, bakDir)
 
     // 根配置 / 数据先落地，插件逐个处理时 package.json 才是包里的最终版本
     await this.#extractEntries(abs, rootTargets, bakDir, unavailable, result)
     const orderedPlugins = [...new Set([...plugins, ...pluginTargets.keys()])]
+    const depsQueue = []
     // 只有「请求安装、本地没装、包里也不是整份」的插件才会真 clone。拿全部插件去测速的话，
     // 一台插件都装齐的机器只还原 config 也要白等几秒线路探测
     const willClone = orderedPlugins.filter((name) =>
@@ -887,11 +962,7 @@ export default class BackupService extends Service {
       }
       const entriesForPlugin = pluginTargets.get(name) ?? []
       await this.#extractEntries(abs, entriesForPlugin, bakDir, unavailable, result)
-      if (available && autoNpmInstall) {
-        this.#task.phase = 'installing'
-        const dep = await this.#installPluginDeps(name)
-        result.pluginDeps.push(dep)
-      }
+      if (available && autoNpmInstall) depsQueue.push(name)
     }
 
     if (unavailable.size) {
@@ -923,6 +994,11 @@ export default class BackupService extends Service {
     // 必须在阶段二之后：package.json 是刚才解出来的，现在才是备份里那份
     if (autoNpmInstall) {
       this.#task.phase = 'installing'
+      this.#log('所有插件和配置已落地，开始统一处理依赖')
+      result.pluginDeps = await prepareBatchDeps(this.root, depsQueue, {
+        spawnLogged:(cmd,args,opts)=>this.#spawnLogged(cmd,args,opts),
+        log:(text,level)=>this.#log(text,level),checkCanceled:()=>this.#throwIfCanceled(),
+      })
       result.deps = await this.#installDeps()
       this.#throwIfCanceled()
     }
@@ -955,9 +1031,11 @@ export default class BackupService extends Service {
       const redirect = redirectFor(rel, unavailable)
       const destRoot = redirect ? path.join(this.backupDir, PENDING_DIR) : this.root
       const destRel = redirect || rel
-      const dest = safeJoin(destRoot, destRel)
+      const dest = safeJoin(this.root, path.relative(this.root, path.join(destRoot, destRel)).split(path.sep).join('/'))
       if (!dest) {
-        this.#log(`跳过越界路径：${entry.name}`, 'warn')
+        result.fileFailures.push({name:rel,reason:'目标路径包含链接或超出允许范围'})
+        this.#log(`跳过不安全路径：${entry.name}`, 'warn')
+        this.#task.current++
         continue
       }
       let backup = ''
@@ -965,15 +1043,19 @@ export default class BackupService extends Service {
         if (entry.name.endsWith('/')) {
           fs.mkdirSync(dest, {recursive: true})
         } else {
-          if (!redirect) backup = this.#backupExisting(dest, rel, bakDir)
-          await extractEntry(abs, entry, dest)
-          if (!redirect && this.keepLocal.has(rel)) this.#keepLocalFields(dest, bakDir, rel)
+          if (!redirect) backup = await this.#backupExisting(dest, rel, bakDir)
+          this.boundary.mkdirParents(path.dirname(dest))
+          await extractEntry(abs, entry, dest, {
+            checkCanceled:()=>this.#throwIfCanceled(),
+            beforeCommit:!redirect && this.keepLocal.has(rel) ? tmp=>this.#keepLocalFields(tmp,bakDir,rel) : undefined,
+          })
           result.restored++
         }
       } catch (err) {
         // 旧文件已经挪走、但新文件解压/CRC 校验失败时必须立刻放回去；不然虽然
         // .restore-bak 里还能手工救，Bot 当前配置已经凭空消失了
         if (backup) this.#restoreExisting(backup, dest, rel)
+        this.#throwIfCanceled()
         result.fileFailures.push({name: rel, reason: err.message})
         this.#log(`还原 ${rel} 失败：${err.message}`, 'warn')
       }
@@ -1033,6 +1115,14 @@ export default class BackupService extends Service {
         doc.setIn(parts, value)
         kept.push(f)
       }
+      if (rel === this.#guobaCfgRel()) {
+        // 网络线路属于目标机器，旧包不能覆盖刚选好的还原线路。
+        doc.setIn(['base', 'githubProxy'], readProxySettings(local))
+        if (doc.hasIn(['base', 'githubReverseProxy'])) doc.deleteIn(['base', 'githubReverseProxy'])
+        if (doc.hasIn(['base', 'githubProxyUrl'])) doc.deleteIn(['base', 'githubProxyUrl'])
+        if (doc.hasIn(['backup', 'githubProxies'])) doc.deleteIn(['backup', 'githubProxies'])
+        kept.push('base.githubProxy')
+      }
       if (!kept.length) return
       fs.writeFileSync(dest, doc.toString())
       this.#log(`${rel}：${kept.join('、')} 保持本机原样`)
@@ -1048,7 +1138,7 @@ export default class BackupService extends Service {
   }
 
   /** 覆盖之前把原文件挪走。同一个相对路径在 bakDir 里保持原样，方便手工找回 */
-  #backupExisting(dest, rel, bakDir) {
+  async #backupExisting(dest, rel, bakDir) {
     let st
     try {
       st = fs.lstatSync(dest)
@@ -1057,12 +1147,9 @@ export default class BackupService extends Service {
     }
     if (!st.isFile()) return ''
     const bak = path.join(bakDir, rel)
-    fs.mkdirSync(path.dirname(bak), {recursive: true})
-    try {
-      fs.renameSync(dest, bak)
-    } catch {
-      fs.copyFileSync(dest, bak)
-    }
+    this.boundary.mkdirParents(path.dirname(bak))
+    // 保留原文件直到新文件完整验证并原子落地，独占备份不覆盖历史。
+    await fs.promises.copyFile(dest, bak, fs.constants.COPYFILE_EXCL | (fs.constants.COPYFILE_FICLONE || 0))
     return bak
   }
 
@@ -1082,118 +1169,12 @@ export default class BackupService extends Service {
     }
   }
 
-  /**
-   * 挑一个最快的 GitHub 反代。
-   *
-   * 直连也参与比较（`''`），谁快用谁 —— 服务器在国外或者本来就通的话，套反代反而更慢。
-   * 探的是 git 自己的 refs 接口（`/info/refs?service=git-upload-pack`），能同时验证
-   * 「这个反代到底能不能用来 clone」，光 ping 首页是测不出来的。
-   *
-   * @param {string[]} remotes 待 clone 的仓库地址，用来判断有没有 GitHub 的
-   * @return {Promise<string>} 反代前缀，直连是空串
-   */
+  /** 安装和还原只读取同一份插件配置。测速进程仍纳入还原取消管理。 */
   async #pickProxy(remotes = []) {
-    const urls = remotes.filter(Boolean)
-    // 一个 GitHub 的都没有就别测了（gitee / gitcode 用不上反代）
-    if (!urls.some((u) => /(^|\/\/)([^/]*\.)?github\.com\//i.test(u))) return ''
-    const now = Date.now()
-    if (this.#proxyCache && now - this.#proxyCache.at < PROXY_TTL) {
-      const {prefix} = this.#proxyCache
-      this.#log(`沿用刚测过的线路：${prefix || '直连'}`)
-      return prefix
-    }
-
-    const configured = cfg.get('base.githubReverseProxy') ? cfg.get('base.githubProxyUrl') : ''
-    const list = [
-      '',
-      ...(cfg.get('backup.githubProxies') || DEFAULT_PROXIES),
-      configured,
-    ]
-    // 去重 + 统一带上结尾斜杠
-    const candidates = [...new Set(list.map((p) => {
-      const s = String(p ?? '').trim()
-      if (!s) return ''
-      return s.endsWith('/') ? s : `${s}/`
-    }))]
-
-    this.#log(`测试 ${candidates.length} 条线路的速度`)
-    const probes = await Promise.all(candidates.map((prefix) => this.#probeProxy(prefix)))
-    probes.sort((a, b) => a.ms - b.ms)
-    for (const p of probes) {
-      this.#log(`  ${p.prefix || '直连'}：${p.ok ? `${p.ms} ms` : p.reason}`, p.ok ? 'cmd' : 'warn')
-    }
-    const best = probes.find((p) => p.ok)
-    if (!best) {
-      this.#log('所有线路都不通，仍然按直连试一次', 'warn')
-      return ''
-    }
-    this.#log(`选用线路：${best.prefix || '直连'}（${best.ms} ms）`)
-    this.#proxyCache = {prefix: best.prefix, at: now}
-    return best.prefix
-  }
-
-  /**
-   * 探一条线路。
-   *
-   * **必须用 git 自己去探**，不能用 fetch —— 实测这台机器上 fetch 直连 github 超时，而
-   * `git ls-remote` 1.1 秒就回来了（git 的代理/SSL 栈跟 Node 的不是一套），拿 fetch 测出来
-   * 的结论会把最快的线路判成不可用。用 `ls-remote` 还顺带筛掉「只代理 raw/release、不支持
-   * git 智能 HTTP」的反代（实测 github.akams.cn 和 hub.gitmirror.com 就是这种，几十毫秒
-   * 就回一句「仓库不存在」，用 fetch 探则是一个看起来很快的 404）。
-   */
-  #probeProxy(prefix) {
-    const url = `${prefix}${PROXY_PROBE_REPO}`
-    return new Promise((resolve) => {
-      const started = Date.now()
-      let proc
-      try {
-        proc = spawn('git', gitArgs('ls-remote', '--heads', url), {
-          cwd: this.root,
-          windowsHide: true,
-          env: {...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'echo'},
-        })
-      } catch (err) {
-        resolve({prefix, ok: false, ms: Infinity, reason: err.message})
-        return
-      }
-      this.#running.add(proc)
-      let out = ''
-      let err = ''
-      let settled = false
-      let timedOut = false
-      const done = (res) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        this.#running.delete(proc)
-        resolve(res)
-      }
-      proc.stdout?.on('data', (b) => {
-        if (out.length < 4096) out += b
-      })
-      proc.stderr?.on('data', (b) => {
-        if (err.length < 512) err += b
-      })
-      const timer = setTimeout(() => {
-        timedOut = true
-        this.#killTree(proc)
-      }, PROXY_TIMEOUT)
-      proc.on('error', (e) => done({prefix, ok: false, ms: Infinity, reason: e.message}))
-      // 超时后只能等 exit：git 被杀掉后它 fork 出来的 git-remote-https 还攥着 stdout，
-      // 管道不关 `close` 就不触发，实测有线路能因此卡两分钟
-      proc.on('exit', () => {
-        if (timedOut) done({prefix, ok: false, ms: Infinity, reason: `超时（>${PROXY_TIMEOUT / 1000}s）`})
-      })
-      proc.on('close', (code) => {
-        if (code === 0 && out.includes('refs/heads/')) {
-          done({prefix, ok: true, ms: Date.now() - started})
-          return
-        }
-        const reason = timedOut
-          ? `超时（>${PROXY_TIMEOUT / 1000}s）`
-          : (err.trim().split('\n').pop() || `退出码 ${code}`).slice(0, 90)
-        done({prefix, ok: false, ms: Infinity, reason})
-      })
+    return this.githubProxyService.choose(remotes, {
+      log: (text) => this.#log(text),
+      onSpawn: (proc) => this.#running.add(proc),
+      onFinish: (proc) => this.#running.delete(proc),
     })
   }
 
@@ -1349,19 +1330,7 @@ export default class BackupService extends Service {
    * @param {string} [proxy] 反代前缀，空串表示直连
    */
   #proxyUrl(repoUrl, proxy = '') {
-    if (!proxy || !/github\.com/.test(repoUrl)) return repoUrl
-    return `${proxy}${repoUrl}`
-  }
-
-  /**
-   * 给刚还原好的单个插件安装依赖。规则跟插件更新那边共用一套，见 utils/pluginDeps.js ——
-   * 两处各有自己的子进程管理和任务日志，所以把这两件事注入进去。
-   */
-  async #installPluginDeps(name) {
-    return installPluginDeps(this.root, name, {
-      spawnLogged: (cmd, args, opts) => this.#spawnLogged(cmd, args, opts),
-      log: (text, level) => this.#log(text, level),
-    })
+    return this.githubProxyService.apply(repoUrl, proxy)
   }
 
   /**
@@ -1565,6 +1534,7 @@ export default class BackupService extends Service {
   #finishTask(result) {
     if (!this.#task) return
     Object.assign(this.#task, {phase: 'done', done: true, result, endAt: Date.now()})
+    this.#persistTask(true)
   }
 
   #failTask(err) {
@@ -1577,6 +1547,7 @@ export default class BackupService extends Service {
       error: msg,
       endAt: Date.now(),
     })
+    this.#persistTask(true)
   }
 
   #throwIfCanceled() {
@@ -1584,8 +1555,9 @@ export default class BackupService extends Service {
   }
 
   #log(text, level = 'info') {
-    this.#logs.push({seq: this.#seq++, level, text: String(text)})
+    this.#logs.push({seq: this.#seq++, level, text: String(text).slice(0,2000)})
     if (this.#logs.length > MAX_LOGS) this.#logs.shift()
+    this.#persistTask()
   }
 
   /**
@@ -1763,6 +1735,7 @@ export default class BackupService extends Service {
     this.#startTask('create')
     const fileName = this.#uniqueName(`guoba-backup-auto-${stamp()}.zip`)
     this.#task.file = fileName
+    this.#persistTask(true)
     this.#task.auto = true
     try {
       await this.#runCreate(picked, '定时备份', fileName)

@@ -6,9 +6,11 @@
  * 弹窗：检查直接看进度，更新前先选「遇到本地改动怎么办」——默认跳过，用户自己改过的代码
  * 不该被一次点击冲掉。
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch,onBeforeUnmount } from 'vue'
 import { Alert, Button, Checkbox, CheckboxGroup, Modal, Progress, Radio, RadioGroup, Tag, message } from 'ant-design-vue'
 import GIcon from '@/components/GIcon.vue'
+import UpdatePreviewPanel from './UpdatePreviewPanel.vue'
+import {apiPluginUpdatePreview,type PluginUpdatePreview} from '@/api/pluginUpdatePreview'
 import { apiPluginUpdateCheck, apiPluginUpdateRun, type PluginGitInfo } from '@/api'
 import { usePluginUpdateTask } from '../usePluginUpdateTask'
 
@@ -19,18 +21,20 @@ const { task, logs, running, percent, finishedAt, begin, cancel, refresh: refres
 
 const open = ref(false)
 /** form = 还在选；task = 已经起了任务，看进度和结果 */
-const stage = ref<'form' | 'task'>('form')
+const stage = ref<'form' | 'preview' | 'task'>('form')
 const selected = ref<string[]>([])
 const mode = ref<'safe' | 'stash' | 'force'>('safe')
 const npmInstall = ref(true)
 const restart = ref(false)
 const starting = ref(false)
 const canceling = ref(false)
+const preview=ref<PluginUpdatePreview|null>(null),previewInvalid=ref(false),discardAck=ref(false)
+let previewSeq=0,previewRequest:AbortController|undefined
 const logBox = ref<HTMLElement | null>(null)
 
 const MODE_OPTIONS = [
   { value: 'safe', label: '跳过有改动的插件', desc: '最稳，自己改过的插件原样不动' },
-  { value: 'stash', label: '暂存改动后更新', desc: '先 stash 再更新，完了放回；冲突时留在 stash' },
+  { value: 'stash', label: '暂存改动后更新', desc: '先只读预演；无法自动合并的插件跳过，其余暂存后更新并放回' },
   { value: 'force', label: '丢弃改动强制更新', desc: 'git reset --hard，本地改动和未推送的提交全丢' },
 ] as const
 
@@ -42,6 +46,7 @@ const dirtyPicked = computed(() =>
   candidates.value.filter((it) => selected.value.includes(it.name) && it.dirty))
 
 const title = computed(() => {
+  if (stage.value === 'preview') return '插件更新冲突预览'
   if (stage.value === 'form') return '更新插件'
   return task.value?.type === 'check' ? '检查更新' : '更新插件'
 })
@@ -83,6 +88,7 @@ function openUpdate(names?: string[]) {
     message.info('没有待更新的插件，先点「检查更新」')
     return
   }
+  previewSeq++;previewRequest?.abort();preview.value=null;previewInvalid.value=false;discardAck.value=false
   selected.value = pick
   stage.value = 'form'
   open.value = true
@@ -106,25 +112,29 @@ async function startCheck(names?: string[]) {
   }
 }
 
-async function doRun() {
-  if (!selected.value.length) {
-    message.warning('先勾上要更新的插件')
-    return
-  }
-  starting.value = true
-  try {
-    const res = await apiPluginUpdateRun({
-      names: selected.value,
-      mode: mode.value,
-      npmInstall: npmInstall.value,
-      restart: restart.value,
-    })
-    begin(res)
-    stage.value = 'task'
-  } finally {
-    starting.value = false
-  }
+async function doPreview() {
+  if(!selected.value.length){message.warning('先勾选要更新的插件');return}
+  const generation=++previewSeq
+  previewRequest?.abort();previewRequest=new AbortController();starting.value=true
+  try{
+    const value=await apiPluginUpdatePreview({names:[...selected.value],mode:mode.value,npmInstall:npmInstall.value,restart:restart.value},previewRequest.signal)
+    if(generation===previewSeq&&open.value){preview.value=value;previewInvalid.value=false;discardAck.value=false;stage.value='preview'}
+  }catch{}finally{if(generation===previewSeq)starting.value=false}
 }
+async function doRun(){
+  if(!preview.value||previewInvalid.value)return
+  starting.value=true
+  try{
+    const res=await apiPluginUpdateRun({previewToken:preview.value.token})
+    begin(res);stage.value='task'
+  }catch{previewInvalid.value=true}
+  finally{starting.value=false}
+}
+function backToForm(){previewSeq++;previewRequest?.abort();starting.value=false;stage.value='form';preview.value=null;discardAck.value=false}
+onBeforeUnmount(()=>{previewSeq++;previewRequest?.abort()})
+function closeForm(){previewSeq++;previewRequest?.abort();starting.value=false;open.value=false}
+watch(open,value=>{if(!value){previewSeq++;previewRequest?.abort();starting.value=false}})
+watch([selected,mode,npmInstall,restart],()=>{previewSeq++;previewRequest?.abort();starting.value=false;preview.value=null;previewInvalid.value=false;discardAck.value=false;if(stage.value==='preview')stage.value='form'},{deep:true})
 
 function onCancel() {
   canceling.value = true
@@ -150,7 +160,7 @@ defineExpose({ openUpdate, startCheck })
 </script>
 
 <template>
-  <Modal v-model:open="open" :title="title" :width="600" :mask-closable="false">
+  <Modal v-model:open="open" wrap-class-name="g-plugin-update-modal-wrap" :title="title" :width="stage==='preview'?900:600" :mask-closable="false">
     <!-- 选插件和模式 -->
     <template v-if="stage === 'form'">
       <div class="g-pu-label">要更新的插件（{{ selected.length }} / {{ candidates.length }}）</div>
@@ -195,6 +205,11 @@ defineExpose({ openUpdate, startCheck })
       <p class="g-pu-tip">不重启的话，更新过的插件代码要等下次重启才生效。</p>
     </template>
 
+    <template v-else-if="stage==='preview' && preview">
+      <UpdatePreviewPanel :preview="preview" @invalid="previewInvalid=true" />
+      <Alert v-if="previewInvalid" type="error" show-icon message="预览已失效，请返回并重新预览，不能继续执行。" style="margin-top:12px" />
+      <Checkbox v-if="preview.options.mode==='force'" v-model:checked="discardAck" style="margin-top:12px">我已看过变更，确认丢弃上述可更新插件的本地改动和未推送提交</Checkbox>
+    </template>
     <!-- 进度 + 日志 + 结果 -->
     <template v-else>
       <div class="g-pu-head">
@@ -274,10 +289,14 @@ defineExpose({ openUpdate, startCheck })
 
     <template #footer>
       <template v-if="stage === 'form'">
-        <Button @click="open = false">取消</Button>
-        <Button type="primary" :loading="starting" :danger="mode === 'force'" @click="doRun">
-          开始更新
+        <Button @click="closeForm">取消</Button>
+        <Button type="primary" :loading="starting" :danger="mode === 'force'" @click="doPreview">
+          {{starting?'正在拉取并只读预演':'预览变更与冲突'}}
         </Button>
+      </template>
+      <template v-else-if="stage==='preview'">
+        <Button :disabled="starting" @click="backToForm">返回调整</Button>
+        <Button type="primary" :danger="preview?.options.mode==='force'" :loading="starting" :disabled="previewInvalid||!preview?.counts.update||(preview?.options.mode==='force'&&!discardAck)" @click="doRun">确认更新 {{preview?.counts.update||0}} 个插件</Button>
       </template>
       <template v-else>
         <Button v-if="running" danger :loading="canceling" @click="onCancel">取消任务</Button>
@@ -459,5 +478,14 @@ defineExpose({ openUpdate, startCheck })
   padding: 0 4px;
   border-radius: 3px;
   background: var(--g-bg-soft);
+}
+</style>
+
+<style>
+@media(max-width:600px){
+ .g-plugin-update-modal-wrap .ant-modal{top:20px;padding-bottom:20px}
+ .g-plugin-update-modal-wrap .ant-modal-content{max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);display:flex;flex-direction:column}
+ .g-plugin-update-modal-wrap .ant-modal-header,.g-plugin-update-modal-wrap .ant-modal-footer{flex-shrink:0}
+ .g-plugin-update-modal-wrap .ant-modal-body{overflow-y:auto;min-height:0}
 }
 </style>

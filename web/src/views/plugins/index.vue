@@ -21,12 +21,12 @@ import {
 } from 'ant-design-vue'
 import GIcon from '@/components/GIcon.vue'
 import PluginIcon from './components/PluginIcon.vue'
+import InstallPanel from './components/InstallPanel.vue'
 import UpdatePanel from './components/UpdatePanel.vue'
 import GitLogModal from './components/GitLogModal.vue'
 import RemotesModal from './components/RemotesModal.vue'
 import {
   apiGetPlugins,
-  apiInstallPlugin,
   apiPluginGitList,
   apiUninstallPlugin,
   type PluginGitInfo,
@@ -49,10 +49,6 @@ const keyword = ref('')
 const filter = ref<'installed' | 'uninstalled' | 'updatable'>('installed')
 
 const installOpen = ref(false)
-const installLink = ref('')
-const installing = ref(false)
-const autoRestart = ref(true)
-const autoNpmInstall = ref(true)
 
 const filterOptions = [
   { label: '已安装', value: 'installed' },
@@ -236,27 +232,14 @@ function openDetail(p: PluginItem) {
   router.push(`/plugin/@/${encodeURIComponent(p.name)}`)
 }
 
-async function doInstall() {
-  const link = installLink.value.trim()
-  if (!link) {
-    message.warning('请填写仓库地址')
-    return
-  }
-  installing.value = true
-  try {
-    await apiInstallPlugin({
-      link,
-      autoRestart: autoRestart.value,
-      autoNpmInstall: autoNpmInstall.value,
-    })
-    installOpen.value = false
-    installLink.value = ''
-    // 装完通常会重启，这里刷新一次列表尽力保持同步
-    await reloadAfterChange()
-  } finally {
-    installing.value = false
-  }
-}
+const selectedInstall = ref<string[]>([])
+try { selectedInstall.value=JSON.parse(localStorage.getItem('guoba:install-selection')||'[]').filter((v:unknown)=>typeof v==='string') } catch {}
+watch(selectedInstall,v=>localStorage.setItem('guoba:install-selection',JSON.stringify(v)),{deep:true})
+const installLinks = ref<string[]>([])
+function toggleInstall(p:PluginItem,checked:boolean){if(!p.link)return;selectedInstall.value=checked?[...new Set([...selectedInstall.value,p.link])]:selectedInstall.value.filter(v=>v!==p.link)}
+function openInstallSelection(){installLinks.value=[...selectedInstall.value];installOpen.value=true}
+function openManualInstall(){installLinks.value=[];installOpen.value=true}
+async function installed(){await reloadAfterChange();const installedLinks=new Set(localPlugins.value.map(p=>p.link));selectedInstall.value=selectedInstall.value.filter(l=>!installedLinks.has(l))}
 
 function confirmUninstall(p: PluginItem) {
   Modal.confirm({
@@ -278,12 +261,8 @@ function openLink(link?: string) {
 }
 
 function installFromCard(p: PluginItem) {
-  if (!p.link) {
-    message.warning('该插件没有提供仓库地址')
-    return
-  }
-  installLink.value = p.link
-  installOpen.value = true
+  if(!p.link){message.warning('该插件没有提供仓库地址');return}
+  installLinks.value=[p.link];installOpen.value=true
 }
 
 onMounted(() => {
@@ -334,7 +313,7 @@ onMounted(() => {
             <GIcon icon="ant-design:cloud-sync-outlined" :size="14" />
             <span class="g-btn-text">更新 {{ updatable.length }} 个插件</span>
           </Button>
-          <Button type="primary" @click="installOpen = true">
+          <Button type="primary" @click="openManualInstall">
             <GIcon icon="ant-design:cloud-download-outlined" :size="14" />
             <span class="g-btn-text">安装插件</span>
           </Button>
@@ -362,12 +341,18 @@ onMounted(() => {
             <GIcon icon="ant-design:cloud-sync-outlined" :size="14" />
             <span class="g-btn-text">更新 {{ updatable.length }} 个</span>
           </Button>
-          <Button type="primary" @click="installOpen = true">
+          <Button type="primary" @click="openManualInstall">
             <GIcon icon="ant-design:cloud-download-outlined" :size="14" />
             <span class="g-btn-text">安装插件</span>
           </Button>
         </div>
       </template>
+    </div>
+
+    <div v-if="filter==='uninstalled'" class="g-plugin-batch">
+      <Checkbox :checked="!!list.length && list.every(p=>!p.link || selectedInstall.includes(p.link))" @change="(e:any)=>{for(const p of list)toggleInstall(p,e.target.checked)}">选择当前筛选结果</Checkbox>
+      <Button type="primary" :disabled="!selectedInstall.length" @click="openInstallSelection">批量安装（{{selectedInstall.length}}）</Button>
+      <Button v-if="selectedInstall.length" type="text" @click="selectedInstall=[]">清空选择</Button>
     </div>
 
     <Row v-if="loading || marketLoading" :gutter="[16, 16]">
@@ -389,6 +374,7 @@ onMounted(() => {
       >
         <Card :bordered="false" class="g-plugin-card">
           <div class="g-plugin-top">
+            <Checkbox v-if="!p.installed" class="g-plugin-select" :checked="!!p.link && selectedInstall.includes(p.link)" :disabled="!p.link" :aria-label="`选择 ${p.title||p.name}`" @change="(e:any)=>toggleInstall(p,e.target.checked)" />
             <PluginIcon :plugin="p" :size="38" />
             <div class="g-plugin-meta">
               <div class="g-plugin-name">
@@ -514,31 +500,7 @@ onMounted(() => {
       </Button>
     </div>
 
-    <Modal
-      v-model:open="installOpen"
-      title="从 Git 仓库安装插件"
-      ok-text="开始安装"
-      cancel-text="取消"
-      :confirm-loading="installing"
-      @ok="doInstall"
-    >
-      <Alert
-        type="info"
-        show-icon
-        class="g-install-alert"
-        message="只允许安装白名单域名下的仓库"
-        description="默认只允许 github.com、gitee.com、gitlab.com、gitcode.com，可在基础配置里改。"
-      />
-      <Input
-        v-model:value="installLink"
-        placeholder="https://github.com/xxx/xxx-plugin"
-        allowClear
-      />
-      <div class="g-install-opts">
-        <Checkbox v-model:checked="autoNpmInstall">自动安装依赖</Checkbox>
-        <Checkbox v-model:checked="autoRestart">安装完成后重启 Bot</Checkbox>
-      </div>
-    </Modal>
+    <InstallPanel v-model:open="installOpen" :links="installLinks" @installed="installed" />
 
     <!-- 检查更新 / 更新的弹窗，进度和结果都在里面 -->
     <UpdatePanel ref="updatePanel" :items="Object.values(gitMap)" @refresh="loadGit" />
@@ -556,6 +518,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.g-plugin-batch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0;}
 /* git 信息条：分支 + 短 hash + 上次检查时间，字号压小，不跟标签抢注意力 */
 .g-plugin-git {
   display: flex;
@@ -697,6 +660,10 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.g-plugin-select {
+  flex-shrink: 0;
 }
 
 .g-plugin-meta {

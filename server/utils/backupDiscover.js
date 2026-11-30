@@ -173,7 +173,7 @@ function gitArgs(...args) {
  *    token 跟着走出去都等于泄露。
  * 2. **剥掉 GitHub 反代前缀**（`https://api.fate.vip/https://github.com/...`）。代理是
  *    本机网络环境的产物，换台机器该用那台机器自己配的代理，所以清单里只存原始地址，
- *    还原时再按 `base.githubReverseProxy` 重新拼。顺带让白名单校验能正常工作 ——
+ *    还原时再按统一的 `base.githubProxy` 重新拼。顺带让白名单校验能正常工作 ——
  *    代理域名本来不在白名单里。
  */
 export function sanitizeRemote(url) {

@@ -4,7 +4,7 @@ import path from 'path'
 import lodash from 'lodash'
 import fetch from 'node-fetch'
 import {exec, spawn} from 'child_process'
-import {Service} from '#guoba.framework';
+import {autowired, Service} from '#guoba.framework';
 import {cfg, Constant, GuobaSupportMap, PluginsMap, _paths} from '#guoba.platform';
 import {BotActions} from '#guoba.utils'
 import {parsePluginsIndexByLocal, parseReadmeLink} from '../../helper/pluginsIndex.js'
@@ -71,6 +71,9 @@ function getLocalRepoName(pluginPath, pluginInfo) {
 }
 
 export default class IPluginService extends Service {
+
+  githubProxyService = autowired('githubProxyService')
+
   constructor(app) {
     super(app)
     // 本地插件扫描结果：读目录 + 逐个 import guoba.support.js 是记页面的热路径，
@@ -340,18 +343,10 @@ export default class IPluginService extends Service {
       return {status: 'error', message: `插件 ${name} 已安装`};
     }
 
-    const githubReverseProxy = cfg.get('base.githubReverseProxy')
-    let githubProxyUrl = cfg.get('base.githubProxyUrl')
-
-    if (githubProxyUrl && !githubProxyUrl.endsWith('/')) {
-      githubProxyUrl += '/'
-    }
-
-    const isGithubRepo = /github\.com/.test(link)
-
-    const cloneUrl = isGithubRepo && githubReverseProxy && githubProxyUrl
-      ? `${githubProxyUrl}${link}`
-      : link;
+    const proxy = await this.githubProxyService.choose([link], {
+      log: (text) => logger.info(`[Guoba] ${text}`),
+    })
+    const cloneUrl = this.githubProxyService.apply(link, proxy)
 
     let result = await new Promise((resolve) => {
       const args = ['clone', '--depth', '1', '--single-branch', cloneUrl, pluginPath];

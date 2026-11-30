@@ -196,7 +196,7 @@ export async function ensureContacts(kind = 'friend', botId = '') {
   await Promise.all(uins.map(async (uin) => {
     // 这是尽力而为的兜底，本身出任何岔子都不该让「读列表」失败
     try {
-      const bot = Bot?.bots?.[uin]
+      const bot = botOf(uin)
       if (!bot) return
       if (!looksEmpty(isGroup ? bot.gl : bot.fl, uin)) return
 
@@ -310,7 +310,7 @@ export function listBots() {
 
   const list = uins.map((uin) => {
     // V3 单账号下没有 Bot.bots，Bot 自己就是那个账号，昵称只能从它身上取
-    const bot = Bot?.bots?.[uin] ?? (String(Bot?.uin) === uin ? Bot : null)
+    const bot = botOf(uin)
     return {
       uin,
       nickname: typeof bot?.nickname === 'string' ? bot.nickname : '',
@@ -354,7 +354,7 @@ export function mainBot() {
 export function botOf(uin) {
   const botId = String(uin ?? '').trim()
   if (!botId) return null
-  return Bot?.bots?.[botId] ?? (String(Bot?.uin) === botId ? Bot : null)
+  return Bot?.bots?.[botId] ?? (Bot?.[botId]?.adapter ? Bot[botId] : null) ?? (String(Bot?.uin) === botId ? Bot : null)
 }
 
 /**

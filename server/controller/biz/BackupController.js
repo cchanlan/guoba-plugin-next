@@ -1,5 +1,10 @@
+import {transferOwner} from '../../utils/transferTracker.js'
+import {allowLongTransfer} from '../../utils/transferTimeout.js'
 import path from 'node:path'
-import {autowired, Result} from '#guoba.framework'
+import os from 'node:os'
+import fs from 'node:fs'
+import multer from 'multer'
+import {autowired, GuobaError, Result} from '#guoba.framework'
 import {ApiController} from '#guoba.platform'
 
 /**
@@ -14,6 +19,7 @@ import {ApiController} from '#guoba.platform'
 export class BackupController extends ApiController {
 
   backupService = autowired('backupService')
+  transferService = autowired('transferService')
 
   constructor(guobaApp) {
     super('/backup', guobaApp)
@@ -28,6 +34,8 @@ export class BackupController extends ApiController {
     this.get('/download', this.download)
     this.post('/upload', this.upload)
     this.get('/inspect', this.inspect)
+    this.post('/preview', this.preview)
+    this.get('/preview-page', this.previewPage)
     this.post('/restore', this.restore)
     this.post('/remove', this.remove)
     this.get('/settings', this.getSettings)
@@ -64,14 +72,26 @@ export class BackupController extends ApiController {
   /** 下载备份包 */
   async download(req, res) {
     const abs = this.backupService.absOf(req.query?.file)
-    res.download(abs, path.basename(abs))
+    const transfer=this.transferService.attach(req,res,'backup',req.query?.file,fs.statSync(abs).size)
+    res.download(abs,path.basename(abs),err=>{if(err){transfer.fail();if(!res.headersSent)res.status(500).end('下载失败，请重试');else res.destroy()}})
     return Result.VOID
   }
 
   /** 上传外部备份包，multipart，文件在 req.files（multer 已处理） */
-  async upload(req) {
-    const saved = await this.backupService.saveUpload(req.files)
-    return Result.ok(saved, `已上传 ${saved.length} 个备份包`)
+  async upload(req,res) {
+    allowLongTransfer(req,res)
+    req.setTimeout?.(0);res.setTimeout?.(0)
+    if(!req.is('multipart/form-data')) return Result.error('请先选择备份包')
+    if(Number(req.headers['content-length'])>4*1024**3) return Result.error('单次上传总量过大，请分批上传',413)
+    let stat;try{stat=await fs.promises.statfs?.(os.tmpdir())}catch{}
+    if(stat&&stat.bavail*stat.bsize<2*1024**3) return Result.error('服务器临时磁盘空间不足',507)
+    const tmp=await fs.promises.mkdtemp(path.join(os.tmpdir(),'guoba-backup-upload-'))
+    try {
+      const parse=multer({dest:tmp,limits:{fileSize:2*1024**3,files:20,fields:20,parts:40}}).array('files',20)
+      await new Promise((resolve,reject)=>parse(req,res,e=>e?reject(e):resolve()))
+      const saved=await this.backupService.saveUpload(req.files)
+      return Result.ok(saved,`已上传 ${saved.length} 个备份包`)
+    } finally {await fs.promises.rm(tmp,{recursive:true,force:true}).catch(()=>{})}
   }
 
   /** 还原前预览包内容：条目清单 + 插件清单（标出本地已装 / 缺失） */
@@ -79,12 +99,13 @@ export class BackupController extends ApiController {
     return Result.ok(await this.backupService.inspect(req.query?.file))
   }
 
+  async preview(req){return Result.ok(await this.backupService.previewRestore(req.body||{},transferOwner(req.guobaToken)))}
+  async previewPage(req){return Result.ok(await this.backupService.previewRestorePage(req.query?.token,transferOwner(req.guobaToken),req.query?.offset))}
+
   /** 还原，立刻返回任务初态 */
   async restore(req) {
-    const {file, keys, plugins, cloneRemotes, autoNpmInstall, autoRestart} = req.body ?? {}
-    const task = await this.backupService.restore({
-      file, keys, plugins, cloneRemotes, autoNpmInstall, autoRestart,
-    })
+    if(!req.body?.previewToken)throw new GuobaError('请刷新页面，先预览冲突再确认还原')
+    const task = await this.backupService.restoreFromPreview(req.body?.previewToken,transferOwner(req.guobaToken))
     return Result.ok(task, '已开始还原')
   }
 

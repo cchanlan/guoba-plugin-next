@@ -1,4 +1,5 @@
 import path from 'path'
+import {readProxySettings, normalizeProxySettings} from './server/utils/githubProxy.js'
 import lodash from 'lodash'
 import { _paths, cfg } from '#guoba.platform'
 
@@ -65,19 +66,14 @@ export function supportGuoba () {
           component: 'Switch'
         },
         {
-          field: 'base.githubReverseProxy',
-          label: 'Github反代',
-          bottomHelpMessage: '安装插件时是否使用Github反代',
-          component: 'Switch'
+          label: 'GitHub 反代',
+          component: 'SOFT_GROUP_BEGIN'
         },
         {
-          field: 'base.githubProxyUrl',
-          label: 'Github反代地址',
-          bottomHelpMessage: 'Github反代地址，例如：https://ghproxy.com',
-          component: 'Input',
-          componentProps: {
-            placeholder: '请输入Github反代地址'
-          }
+          field: 'base.githubProxy',
+          label: '安装与还原线路',
+          component: 'GGithubProxy',
+          block: true,
         },
         {
           field: 'base.gitInstallWhitelist',
@@ -107,6 +103,10 @@ export function supportGuoba () {
         //   bottomHelpMessage: '是否自动检查更新，并发送消息提醒',
         //   component: 'Switch',
         // },
+        {label:'文件管理',component:'SOFT_GROUP_BEGIN'},
+        {field:'fileManager.recycleBin.enabled',label:'启用文件回收站',component:'Switch',bottomHelpMessage:'文件管理删除先移入回收站；关闭后为永久删除。已有回收内容仍可恢复。'},
+        {field:'fileManager.recycleBin.maxMiB',label:'回收站容量（MiB）',component:'InputNumber',componentProps:{min:1,max:102400},bottomHelpMessage:'满时拒绝移入，不自动清空，不静默永久删除。'},
+        {field:'fileManager.resumableUploads.maxMiB',label:'断点暂存预算（MiB）',component:'InputNumber',componentProps:{min:512,max:65536},bottomHelpMessage:'按每文件3倍预留。断点绑定当前登录会话，可在文件管理或备份管理的「上传断点」清理。'},
         {
           label: '服务器配置',
           // 第二个分组标记开始
@@ -260,6 +260,7 @@ export function supportGuoba () {
       // 获取配置数据方法（用于前端填充显示数据）
       getConfigData () {
         let config = lodash.omit(cfg.merged, ['jwt', 'auth'])
+        lodash.set(config, 'base.githubProxy', readProxySettings(cfg.config.reader.jsonData))
         let host = lodash.get(config, 'server.host')
         if (Array.isArray(host)) {
           lodash.set(config, 'server.host', host[0])
@@ -293,9 +294,22 @@ export function supportGuoba () {
           ) {
             value = value.split('\n').map(s => s.trim()).filter(Boolean)
           }
+          if (keyPath === 'base.githubProxy') {
+            try { value = normalizeProxySettings(value) }
+            catch (err) { return Result.error(err.message) }
+          }
           lodash.set(config, keyPath, value)
         }
         config = lodash.merge({}, cfg.merged, config)
+        if (!Object.hasOwn(data, 'base.githubProxy') && cfg.config.reader.jsonData.base?.githubProxy) {
+          config.base.githubProxy = readProxySettings(cfg.config.reader.jsonData)
+        }
+        if (Object.hasOwn(data, 'base.githubProxy')) {
+          config.base.githubProxy = normalizeProxySettings(data['base.githubProxy'])
+          delete config.base.githubReverseProxy
+          delete config.base.githubProxyUrl
+          if (config.backup) delete config.backup.githubProxies
+        }
         // 登录凭证只能通过专用安全接口修改，拒绝通用配置表单覆盖。
         config.auth = cfg.merged.auth
         config.jwt = cfg.merged.jwt

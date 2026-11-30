@@ -1,3 +1,4 @@
+import {allowLongTransfer} from '../../utils/transferTimeout.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import multer from 'multer'
@@ -15,13 +16,18 @@ import {ApiController} from '#guoba.platform'
 export class FileController extends ApiController {
 
   fileService = autowired('fileService')
+  transferService = autowired('transferService')
 
   constructor(guobaApp) {
     super('/file', guobaApp)
   }
 
   registerRouters() {
+    this.get('/recycle', this.recycleList)
+    this.post('/recycle/restore', this.recycleRestore)
+    this.post('/recycle/purge', this.recyclePurge)
     this.get('/list', this.list)
+    this.get('/context',this.context)
     this.get('/read', this.read)
     this.post('/save', this.save)
     this.post('/mkdir', this.mkdir)
@@ -36,6 +42,11 @@ export class FileController extends ApiController {
   }
 
   /** 列目录 */
+  async context(req){return Result.ok({root:this.fileService.root,separator:path.sep,verified:req.gateVerified===true,recycleBin:this.fileService.recycle.settings()})}
+  async recycleList(req){return Result.ok(this.fileService.recycleList(req.gateVerified))}
+  async recycleRestore(req){return Result.ok(this.fileService.recycleRestore(req.body?.id,req.gateVerified))}
+  async recyclePurge(req){return Result.ok(this.fileService.recyclePurge(req.body?.id,req.gateVerified))}
+
   async list(req) {
     return Result.ok(this.fileService.list(req.query?.path))
   }
@@ -72,7 +83,7 @@ export class FileController extends ApiController {
   /** 删除（递归） */
   async remove(req) {
     const {path: rel} = req.body ?? {}
-    return Result.ok(this.fileService.remove(rel, req.gateVerified))
+    return Result.ok(await this.fileService.remove(rel, req.gateVerified,req.body?.recycle))
   }
 
   /**
@@ -91,7 +102,7 @@ export class FileController extends ApiController {
     const failed = []
     for (const rel of paths) {
       try {
-        this.fileService.remove(rel, req.gateVerified)
+        await this.fileService.remove(rel, req.gateVerified,req.body?.recycle)
         deleted.push(rel)
       } catch (err) {
         failed.push({path: String(rel ?? ''), message: err?.message ?? String(err)})
@@ -102,6 +113,7 @@ export class FileController extends ApiController {
 
   /** 只在鉴权之后接收 multipart；使用本次请求独享的临时目录。 */
   async upload(req, res) {
+    allowLongTransfer(req,res)
     if (!req.is('multipart/form-data')) throw new GuobaError('请先选择要上传的文件')
     const tmpRoot = os.tmpdir()
     if (Number(req.headers['content-length']) > 4 * 1024 ** 3) {
@@ -148,6 +160,7 @@ export class FileController extends ApiController {
   /** 使用已经校验过的描述符下载；不要交给另一层按路径重新打开。 */
   async download(req, res) {
     const {handle, stat, name} = await this.fileService.openDownload(req.query?.path)
+    let transfer={fail:()=>{}}
     try {
       const lastModified = stat.mtime.toUTCString()
       res.set({'Accept-Ranges': 'bytes', 'Last-Modified': lastModified, 'Cache-Control': 'private, no-store'})
@@ -168,10 +181,12 @@ export class FileController extends ApiController {
       } else if (length > 0) {
         streamOptions = {...streamOptions, start: 0, end: length - 1}
       }
+      transfer=this.transferService.attach(req,res,'file',req.query?.path,length)
       res.set('Content-Length', String(length))
       if (!length) res.end()
       else await pipeline(handle.createReadStream(streamOptions), res)
     } catch (err) {
+      transfer.fail()
       if (err?.code !== 'ERR_STREAM_PREMATURE_CLOSE') logger.error(`[Guoba] 下载失败：${err?.code || err?.message}`)
       res.destroy()
     } finally {
@@ -193,11 +208,13 @@ export class FileController extends ApiController {
    */
   async downloadDir(req, res) {
     const {name, stream} = this.fileService.zipDir(req.query?.path)
+    const transfer=this.transferService.attach(req,res,'dir',req.query?.path,null)
     // attachment 会顺带按扩展名把 Content-Type 设成 application/zip，中文包名也编码好
     res.attachment(name)
     try {
       await pipeline(stream, res)
     } catch (err) {
+      transfer.fail()
       // 客户端中途取消（ERR_STREAM_PREMATURE_CLOSE）是常事，不用当错误报
       if (err?.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
         logger.error(`[Guoba] 打包下载失败：${err?.stack ?? err}`)

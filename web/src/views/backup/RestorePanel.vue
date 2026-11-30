@@ -8,8 +8,10 @@
  *
  * 被覆盖的原文件一律先挪进 `.restore-bak-<时间戳>/`，还原错了能捞回来。
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import { message, Modal } from 'ant-design-vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { message } from 'ant-design-vue'
+import RestorePreviewPanel from './RestorePreviewPanel.vue'
+import {restorePreview,type RestorePreview} from '@/api/safeTools'
 import GIcon from '@/components/GIcon.vue'
 import {
   apiBackupInspect,
@@ -33,6 +35,9 @@ const packs = ref<BackupFile[]>([])
 const file = ref<string>(props.file ?? '')
 const info = ref<BackupInspect | null>(null)
 const loading = ref(false)
+const loadError = ref('')
+let loadSeq = 0
+onBeforeUnmount(() => { loadSeq++ })
 const picked = ref<string[]>([])
 const pickedPlugins = ref<string[]>([])
 /** 插件名 → 手动指定的 clone URL；空串 / 不存在表示按清单自动尝试 */
@@ -124,23 +129,30 @@ function defaultPluginNames(list = manifest.value?.plugins ?? []) {
 }
 
 async function loadInfo() {
-  if (!file.value) {
+  const requested = file.value
+  const seq = ++loadSeq
+  loadError.value = ''
+  if (!requested) {
     info.value = null
+    loading.value = false
     return
   }
+  if (info.value?.name !== requested) info.value = null
   loading.value = true
   try {
-    const data = await apiBackupInspect(file.value)
+    const data = await apiBackupInspect(requested)
+    // 切包、重复点击或初次加载并发时，旧请求不能覆盖最新结果。
+    if (seq !== loadSeq || requested !== file.value) return
     info.value = data
-    // 手选 URL 只属于当前包，重新读取 / 切包都回到安全的自动模式
     cloneRemotes.value = {}
-    // 默认全选条目：都选这个包了，多半是想整包还原
     picked.value = (data.manifest.entries ?? []).map((e) => e.key)
     pickedPlugins.value = defaultPluginNames(data.manifest.plugins ?? [])
-  } catch {
-    info.value = null
+  } catch (err: any) {
+    if (seq !== loadSeq || requested !== file.value) return
+    loadError.value = err?.message || '备份清单读取失败，请重试'
+    // 同一包的刷新失败保留上次有效内容，不能用迟到的失败把成功结果清空。
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -184,55 +196,27 @@ function canPickRemote(p: NonNullable<typeof manifest.value>['plugins'][number])
   return !p.installed && remotesOf(p).length > 0
 }
 
-function confirmStart() {
-  if (!file.value) {
-    message.warning('先选一个备份包')
-    return
-  }
-  if (!picked.value.length && !pickedPlugins.value.length) {
-    message.warning('先勾选要还原的内容')
-    return
-  }
-  Modal.confirm({
-    title: '确认还原？',
-    width: 520,
-    content: () => [
-      `将写入 ${picked.value.length} 个条目`
-      + (pickedPlugins.value.length ? `，并安装 ${pickedPlugins.value.length} 个插件。` : '。'),
-      '同名文件覆盖前会先备份。',
-      Object.values(cloneRemotes.value).filter(Boolean).length
-        ? `其中 ${Object.values(cloneRemotes.value).filter(Boolean).length} 个插件指定了仓库来源，失败后不换源。`
-        : '',
-      autoNpmInstall.value ? '之后逐个装依赖，可能要几分钟。' : '',
-      autoRestart.value ? '完成后会重启 Bot，机器人会短暂离线。' : '部分配置需要手动重启 Bot 才生效。',
-    ].filter(Boolean).join(' '),
-    okText: '开始还原',
-    okType: 'danger',
-    cancelText: '取消',
-    onOk: start,
-  })
+const previewOpen=ref(false),preview=ref<RestorePreview|null>(null)
+let previewGeneration=0
+async function confirmStart() {
+  if(!file.value || (!picked.value.length&&!pickedPlugins.value.length)){message.warning('先选择备份包及要还原的内容');return}
+  const generation=++previewGeneration
+  starting.value=true
+  try{
+    // 请求参数复制为快照；确认执行只提交后端令牌，不重读当前勾选。
+    const result=await restorePreview({file:file.value,keys:[...picked.value],plugins:[...pickedPlugins.value],cloneRemotes:Object.fromEntries(Object.entries(cloneRemotes.value).filter(([name,url])=>pickedPlugins.value.includes(name)&&url)),autoNpmInstall:autoNpmInstall.value,autoRestart:autoRestart.value})
+    if(generation===previewGeneration){preview.value=result;previewOpen.value=true}
+  }catch{}finally{if(generation===previewGeneration)starting.value=false}
 }
-
-async function start() {
-  starting.value = true
-  try {
-    const res = await apiBackupRestore({
-      file: file.value,
-      keys: picked.value,
-      plugins: pickedPlugins.value,
-      cloneRemotes: Object.fromEntries(
-        Object.entries(cloneRemotes.value).filter(([name, url]) => pickedPlugins.value.includes(name) && url),
-      ),
-      autoNpmInstall: autoNpmInstall.value,
-      autoRestart: autoRestart.value,
-    })
-    begin(res)
-  } catch {
-    // 错误已由请求层弹出
-  } finally {
-    starting.value = false
-  }
+async function startPreview(){
+  if(!preview.value)return
+  starting.value=true
+  try{const res=await apiBackupRestore({previewToken:preview.value.token});previewOpen.value=false;begin(res)}
+  catch{previewOpen.value=false;preview.value=null}
+  finally{starting.value=false}
 }
+// 选项改变即废弃预览，避免视觉上显示一组选择却确认了另一组。
+watch([file,picked,pickedPlugins,cloneRemotes,autoNpmInstall,autoRestart],()=>{previewGeneration++;starting.value=false;previewOpen.value=false;preview.value=null},{deep:true})
 
 watch(() => props.file, (val) => {
   if (val && val !== file.value) {
@@ -240,12 +224,11 @@ watch(() => props.file, (val) => {
   }
 })
 
-watch(file, loadInfo)
+watch(file, loadInfo, { immediate: true })
 
 onMounted(async () => {
   await refresh()
   await loadPacks()
-  await loadInfo()
 })
 </script>
 
@@ -257,8 +240,8 @@ onMounted(async () => {
         <code>data/guoba/backups/.restore-bak-&lt;时间戳&gt;/</code>，出问题能捞回来。
       </p>
       <p>
-        插件代码默认不进包；备份时会从插件 <code>.git</code> 读取并脱敏全部可克隆地址，
-        还原时按顺序尝试。<code>.git</code> 本身不会写进包，避免把 Git 历史和凭据带走。
+        插件默认只记录仓库地址，还原时按清单拉取；备份时也可勾选整插件和 <code>.git</code>。
+        含完整仓库的插件可离线还原，不含 <code>.git</code> 的整插件会先尝试拉取仓库。
       </p>
       <p>
         本地没装的插件按包里的清单 <code>git clone</code>（地址要在 Git 安装白名单内）。
@@ -275,16 +258,20 @@ onMounted(async () => {
         <code>Cannot find package 'xxx'</code>。
       </p>
       <p>
-        插件代码默认不进包；备份时会从插件 <code>.git</code> 读取并脱敏全部可克隆地址，
-        还原时按顺序尝试。<code>.git</code> 本身不会写进包，避免把 Git 历史和凭据带走。
-      </p>
-      <p>
         <b>备份包内容是完整的</b>（Redis 配置、各账号 ck、黑白名单全都在），但还原时有几项
         会<b>保持本机原样</b> —— 主人绑定（<code>masterQQ</code>）、
-        <code>chromium_path</code>、对外访问地址、pm2 配置、以及锅巴自己的账号密码。
+        <code>chromium_path</code>、对外访问地址、pm2 配置、以及锅巴自己的账号密码、GitHub 线路配置。
         换了机器或换了 bot 号，这些盖过去只会让 bot 不认主人、渲染崩掉、把你踢回登录页。
       </p>
     </div>
+
+    <a-alert type="info" show-icon class="g-bk-proxy-tip">
+      <template #message>
+        安装插件与还原共用 GitHub 反代设置。
+        <router-link :to="{name: 'PluginDetail', params: {name: 'guoba-plugin'}}">前往「插件配置 → Guoba-Plugin → GitHub 反代」</router-link>
+      </template>
+      <template #description>可实时测速、手动选择线路或填写自己的反代地址；保存后再开始还原。自动模式包含直连，手动模式不会自动改选。</template>
+    </a-alert>
 
     <div class="g-bk-bar">
       <a-select
@@ -304,6 +291,7 @@ onMounted(async () => {
       </a-button>
     </div>
 
+    <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="g-bk-proxy-tip" />
     <a-spin :spinning="loading">
       <template v-if="manifest">
         <a-descriptions size="small" bordered :column="{ xs: 1, sm: 2, md: 3 }" class="g-bk-desc">
@@ -411,26 +399,28 @@ onMounted(async () => {
           </a-checkbox>
         </div>
         <div class="g-bk-opts-tip">
-          每个插件落地后会先按 package.json 安装，并安全识别 README 里的依赖命令；脚本、管道、
-          全局安装等不安全命令只记录不执行。全部插件完成后还会在 Yunzai 根执行一次 pnpm install
+          全部插件落地后，统一按 package.json 安装，并安全识别 README 里的依赖命令；脚本、管道、
+          全局安装等不安全命令只记录不执行。最后在 Yunzai 根执行一次 pnpm install
           收敛 workspace，视网络可能要几分钟。依赖没装齐时不会自动重启。
         </div>
 
         <div class="g-bk-foot">
           <a-button type="primary" danger :loading="starting" :disabled="running" @click="confirmStart">
             <GIcon icon="ant-design:rollback-outlined" :size="13" />
-            开始还原
+            预览冲突并还原
           </a-button>
         </div>
       </template>
       <a-empty v-else-if="!loading" :image="false" description="选一个备份包，或先去「备份管理」上传一个" />
     </a-spin>
 
+    <RestorePreviewPanel v-model:open="previewOpen" :preview="preview" :starting="starting" @confirm="startPreview" />
     <TaskPanel :task="task" :logs="logs" :percent="percent" :running="running" @cancel="cancel" />
   </div>
 </template>
 
 <style scoped>
+.g-bk-proxy-tip {margin-bottom: 14px;}
 .g-bk-tip {
   margin-bottom: 12px;
   font-size: 13px;

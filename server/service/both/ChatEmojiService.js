@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import {isMilky} from './model/milky.js'
+import {botOf} from './model/bots.js'
 import net from 'node:net'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -151,7 +153,8 @@ export class ChatEmojiService extends Service {
   }
 
   async #loadFavorites(botId) {
-    const owner = (botId && Bot.bots?.[botId]) || (botId && Bot.bots?.[Number(botId)]) || Bot
+    const owner = botId ? botOf(botId) : Bot
+    if(isMilky(owner)) throw new GuobaError('Milky 暂未提供收藏表情读取接口，可以使用 QQ 自带表情或上传自定义表情')
 
     // OneBot 系（NapCat / Lagrange / LLOneBot 等）的扩展 action
     if (typeof owner?.sendApi === 'function') {

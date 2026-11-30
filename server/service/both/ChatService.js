@@ -1,4 +1,5 @@
 import net from 'node:net'
+import {isMilky, milkyData, milkyHistory, milkyRaw, milkyForward, messageKey} from './model/milky.js'
 import fs from 'node:fs/promises'
 import {lookup as dnsLookup} from 'node:dns/promises'
 import {autowired, GuobaError, Service} from '#guoba.framework'
@@ -226,7 +227,7 @@ const MEMBER_INFO_FIELDS = {
     'join_group_time', 'joinGroupTime', 'join_at', 'joinAt', 'joined_at', 'joinedAt',
   ],
   /** 个性签名不是群成员接口给的，得单独问 get_stranger_info，见 #fetchSign */
-  sign: ['longNick', 'long_nick', 'sign', 'signature', 'personalSign', 'personality'],
+  sign: ['bio', 'longNick', 'long_nick', 'sign', 'signature', 'personalSign', 'personality'],
 }
 /** 成员信息现取的缓存：成功 5 分钟，失败 30 秒（失败重试别太勤，也别让刚入群的看不到） */
 const MEMBER_LIVE_TTL = 5 * 60 * 1000
@@ -630,7 +631,7 @@ export default class ChatService extends Service {
         raw: this.#rawText(e, upload),
         pbElem: this.#pickPb(PB_ELEM_KEYS, upload, e),
         pbRaw: this.#pickPb(PB_RAW_KEYS, upload, e),
-      })
+      }, {botId,type,id})
     }
   }
 
@@ -641,8 +642,8 @@ export default class ChatService extends Service {
    *
    * @param overwrite 已经有了要不要盖掉。实时事件覆盖历史接口的，反过来不行
    */
-  #storeRaw(messageId, item, {overwrite = true} = {}) {
-    const id = String(messageId ?? '')
+  #storeRaw(messageId, item, {overwrite = true, ...context} = {}) {
+    const id = messageKey({...context,messageId})
     if (!id) return
     if (!overwrite && this.#raws.has(id)) return
     this.#raws.delete(id)
@@ -764,7 +765,7 @@ export default class ChatService extends Service {
   async getRaw({botId, type, id, messageId} = {}) {
     const mid = String(messageId ?? '').trim()
     if (!mid) throw new GuobaError('缺少消息 id')
-    const cached = this.#raws.get(mid)
+    const cached = this.#raws.get(messageKey({botId,type,id,messageId:mid}))
     const out = {
       found: !!cached,
       array: cached?.array ?? '',
@@ -781,12 +782,13 @@ export default class ChatService extends Service {
     let seqMissing = false
     if (typeof bot?.sendApi === 'function') {
       try {
-        const res = await bot.sendApi('get_msg', {message_id: mid})
+        const res = isMilky(bot) ? await milkyRaw(bot,{type,id,messageId:mid})
+          : await bot.sendApi('get_msg', {message_id: mid})
         // sendApi 回来的是个 Proxy，data 里的字段直接取得到
         const data = res?.data ?? res
         if (data && typeof data === 'object') {
           out.raw = this.#dump(data)
-          if (data.message != null) out.array = this.#dump(data.message)
+          if (data.message != null || data.segments != null) out.array = this.#dump(data.segments ?? data.message)
           out.found = true
           realSeq = data.real_seq ?? null
           seqMissing = realSeq == null
@@ -843,8 +845,7 @@ export default class ChatService extends Service {
    * 默认账号由 model/bots.js 的 listBots 把伪账号沉到末尾来保证（见 utils/account.js）。
    */
   #bot(botId) {
-    const uin = Number(botId) || botId
-    return (uin && Bot.bots?.[uin]) || null
+    return botOf(botId)
   }
 
   /**
@@ -854,6 +855,7 @@ export default class ChatService extends Service {
    * 协议端支持 `send_packet` —— 那是 NapCat 的 packet 模式扩展，别家协议端没有这个接口。
    */
   async #getPb({bot, type, id, messageId, realSeq, seqMissing}) {
+    if(isMilky(bot))return {pbNote:packetSupport(bot).note}
     if (typeof bot?.sendApi !== 'function') {
       return {pbNote: '当前适配器没有 sendApi，取不了 protobuf。'}
     }
@@ -990,16 +992,17 @@ export default class ChatService extends Service {
    */
   async #push(msg, {unread = false, remember = true} = {}) {
     if (!msg.key) return null
-    if (msg.messageId && this.#index.has(msg.messageId)) return this.#index.get(msg.messageId)
+    const indexKey = messageKey(msg)
+    if (msg.messageId && this.#index.has(indexKey)) return this.#index.get(indexKey)
     // 补全 @ 段的昵称。放在入缓冲之前，存下来的就是补齐过的段
     if (remember) await this.#resolveNames(msg.segments, msg)
     msg.seq = this.#seq++
     this.#messages.push(msg)
-    if (msg.messageId) this.#index.set(msg.messageId, msg)
+    if (msg.messageId) this.#index.set(indexKey, msg)
     if (this.#messages.length > MAX_MESSAGES * 1.2) {
       // 攒够一批再裁，省得每条都挪一次数组
       const cut = this.#messages.splice(0, this.#messages.length - MAX_MESSAGES)
-      for (const item of cut) if (item.messageId) this.#index.delete(item.messageId)
+      for (const item of cut) if (item.messageId) this.#index.delete(messageKey(item))
     }
     this.#touch(msg, unread)
     return msg
@@ -1429,8 +1432,9 @@ export default class ChatService extends Service {
    */
   async getHistory({botId, type, id, seq = 0, count = HISTORY_COUNT} = {}) {
     const target = this.#pick(type, id, botId)
+    const milky = isMilky(this.#bot(botId))
     const cursor = this.#seq - 1
-    if (typeof target?.getChatHistory !== 'function') {
+    if (!milky && typeof target?.getChatHistory !== 'function') {
       const viaRedis = await this.#historyViaRedis({botId, type, id, seq, count})
       if (viaRedis) return {...viaRedis, cursor}
       /**
@@ -1451,7 +1455,8 @@ export default class ChatService extends Service {
     const api = type === 'group' ? 'get_group_msg_history' : 'get_friend_msg_history'
     let raw
     try {
-      raw = await target.getChatHistory(from, num)
+      raw = milky ? await milkyHistory(this.#bot(botId),{type,id,seq:from,count:num})
+        : await target.getChatHistory(from, num)
     } catch (err) {
       logger.error(`[Guoba][消息记录] ${api} 失败（${type} ${id}）：${err?.stack ?? err}`)
       /**
@@ -1477,6 +1482,7 @@ export default class ChatService extends Service {
        * 所以那不是参数的问题。留着这一手是给别的协议端用的。
        */
       try {
+        if (milky) return {...fail,note:'Milky 暂时取不到这个会话的历史消息，请检查协议端连接与消息保留情况；下方仍显示已记录的消息。'}
         raw = await this.#historyViaApi({botId, type, id, count: num, seq: from})
         logger.mark(`[Guoba][消息记录] ${api} 改为不带 message_seq 重试后成功（${type} ${id}）`)
       } catch (retryErr) {
@@ -1511,7 +1517,7 @@ export default class ChatService extends Service {
           raw: this.#dump(item),
           pbElem: this.#pickPb(PB_ELEM_KEYS, item),
           pbRaw: this.#pickPb(PB_RAW_KEYS, item),
-        }, {overwrite: false})
+        }, {overwrite: false,botId,type,id})
       }
     }
     // 各实现返回的顺序不一致，自己排一遍（旧 → 新）
@@ -1632,7 +1638,7 @@ export default class ChatService extends Service {
         raw: this.#dump(item),
         pbElem: '',
         pbRaw: '',
-      }, {overwrite: false})
+      }, {overwrite: false,botId,type,id})
     }
     return message
   }
@@ -1642,12 +1648,13 @@ export default class ChatService extends Service {
     const mid = String(messageId ?? '').trim()
     if (!mid) throw new GuobaError('缺少消息 id')
     const target = this.#pick(type, id, botId)
-    if (typeof target?.getForwardMsg !== 'function') {
+    const milky = isMilky(this.#bot(botId))
+    if (!milky && typeof target?.getForwardMsg !== 'function') {
       throw new GuobaError('当前适配器不支持查看合并转发')
     }
     let raw
     try {
-      raw = await target.getForwardMsg(mid)
+      raw = milky ? await milkyForward(this.#bot(botId),mid) : await target.getForwardMsg(mid)
     } catch (err) {
       throw new GuobaError(`拉取合并转发失败：${err?.message ?? err}`)
     }
@@ -1693,8 +1700,10 @@ export default class ChatService extends Service {
   }
 
   /** 按 id 取内存里的那条消息（收藏表情要按段取字节） */
-  getBuffered(messageId) {
-    return this.#index.get(String(messageId ?? '')) ?? null
+  getBuffered(messageId, context) {
+    if(context) return this.#index.get(messageKey({...context,messageId})) ?? null
+    const list=[...this.#index.values()].filter(m=>m.messageId===String(messageId))
+    return list.length===1?list[0]:null
   }
 
   /**
@@ -1949,7 +1958,13 @@ export default class ChatService extends Service {
   async poke({botId, type, id, userId = ''} = {}) {
     const uin = String(userId ?? '').trim()
     if (!uin) throw new GuobaError('缺少要戳的用户')
-    const owner = (botId && Bot.bots?.[Number(botId) || botId]) || Bot
+    const owner = this.#bot(botId) || Bot
+    if (isMilky(owner)) {
+      const target=this.#pick(type,id,botId)
+      if(typeof target?.poke !== 'function') throw new GuobaError('当前 Milky 适配器不支持戳一戳')
+      milkyData(await (type==='group'?target.poke(Number(uin)):target.poke()))
+      return {ok:true,action:type==='group'?'send_group_nudge':'send_friend_nudge'}
+    }
     if (typeof owner?.sendApi !== 'function') {
       throw new GuobaError('当前适配器不支持戳一戳')
     }
@@ -2042,8 +2057,9 @@ export default class ChatService extends Service {
       throw new GuobaError(describeSendError(botErrors[0]) + partial)
     }
 
+    const payload = isMilky(this.#bot(botId)) ? milkyData(res) : res
     // QQBot 的 message_id 是数组（一次发多段），OneBot 是单值，两种都要认
-    const rawId = Array.isArray(res?.message_id) ? res.message_id[0] : res?.message_id
+    const rawId = Array.isArray(payload?.message_id) ? payload.message_id[0] : (payload?.message_id ?? payload?.message_seq)
     const messageId = rawId != null && rawId !== '' ? String(rawId) : ''
     const self = String(botId ?? '')
     const bot = Bot.bots?.[self]
@@ -2058,8 +2074,8 @@ export default class ChatService extends Service {
       type: type === 'group' ? 'group' : 'friend',
       id: String(id ?? ''),
       messageId,
-      messageSeq: this.#seqOf(res),
-      time: Number(res?.time) || Math.floor(Date.now() / 1000),
+      messageSeq: this.#seqOf(payload),
+      time: Number(payload?.time) || Math.floor(Date.now() / 1000),
       self: true,
       sender: {
         userId: self,
@@ -2119,7 +2135,7 @@ export default class ChatService extends Service {
    */
   async resend({botId, type, id, messageId} = {}) {
     if (!messageId) throw new GuobaError('缺少消息 id')
-    const msg = this.#index.get(String(messageId))
+    const msg = this.getBuffered(messageId,{botId,type,id})
     if (!msg) throw new GuobaError('这条消息不在内存里，无法复读')
     const segs = this.#toSendSegs(msg.segments)
     if (!segs.length) throw new GuobaError('这条消息没有可复读的内容（图片资源可能已过期）')
@@ -2179,7 +2195,7 @@ export default class ChatService extends Service {
         throw new GuobaError('撤回失败：适配器没接受这条撤回（多半是没有权限，或超过了两分钟时限）')
       }
     }
-    const msg = this.#index.get(mid)
+    const msg = this.getBuffered(mid,{botId,type,id})
     if (msg) {
       msg.recalled = true
       // 撤回也算一次变化，让左侧列表跟着刷
@@ -2457,7 +2473,8 @@ export default class ChatService extends Service {
 
     if (!out.length && typeof bot.sendApi === 'function') {
       const res = await bot.sendApi('get_group_member_list', {group_id: groupId})
-      const data = res?.data ?? res
+      const body = res?.data ?? res
+      const data = isMilky(bot) ? body?.members ?? body : body
       if (Array.isArray(data)) {
         for (const item of data) {
           push(item?.user_id, item?.card, item?.nickname, item?.role)
@@ -2521,10 +2538,11 @@ export default class ChatService extends Service {
   async #fetchSign(bot, uid) {
     if (typeof bot?.sendApi !== 'function') return ''
     const userId = Number(uid) || uid
-    for (const action of ['get_stranger_info', 'get_friend_info']) {
+    for (const action of (isMilky(bot) ? ['get_friend_info'] : ['get_stranger_info', 'get_friend_info'])) {
       try {
         const res = await bot.sendApi(action, {user_id: userId, no_cache: true})
-        const data = res?.data ?? res
+        const body = res?.data ?? res
+        const data = isMilky(bot) ? body?.friend ?? body : body
         if (!data || typeof data !== 'object') continue
         const sign = probeFields(data, MEMBER_INFO_FIELDS.sign)
         if (sign != null) return String(sign).trim()
@@ -2537,6 +2555,7 @@ export default class ChatService extends Service {
 
   /** 问适配器要一个群成员的详情，两档：群对象上的成员 → OneBot 动作 */
   async #fetchMemberInfo(bot, gid, uid) {
+    if(isMilky(bot)){const d=milkyData(await bot.sendApi('get_group_member_info',{group_id:Number(gid),user_id:Number(uid)}));return d.member ?? d}
     if (!bot) throw new GuobaError('找不到这个机器人账号')
     const groupId = Number(gid) || gid
     const userId = Number(uid) || uid
@@ -2593,6 +2612,7 @@ export default class ChatService extends Service {
 
   /** 问一次适配器要好友信息，动作名逐个试 */
   async #fetchUserInfo(bot, uid, refresh) {
+    if(isMilky(bot)){const d=milkyData(await bot.sendApi('get_friend_info',{user_id:Number(uid)}));return d.friend ?? d}
     const params = {user_id: Number(uid) || uid}
     // no_cache 是 NapCat 的扩展，别家不认也会忽略。只在显式刷新时带上
     if (refresh) params.no_cache = true
@@ -2747,6 +2767,7 @@ export default class ChatService extends Service {
 
   /** 问一次适配器要群信息，动作名逐个试 */
   async #fetchGroupInfo(bot, gid, refresh) {
+    if(isMilky(bot)){const d=milkyData(await bot.sendApi('get_group_info',{group_id:Number(gid)}));return d.group ?? d}
     const params = {group_id: Number(gid) || gid}
     // no_cache 是 NapCat 的扩展，别家不认也会忽略。只在用户显式刷新时带上，
     // 免得开一次弹窗就绕过协议端自己的缓存
@@ -2816,7 +2837,8 @@ export default class ChatService extends Service {
   #pick(type, id, botId) {
     const target = Number(id) || id
     if (!target) throw new GuobaError('缺少会话 id')
-    const owner = (botId && Bot.bots?.[Number(botId) || botId]) || Bot
+    const owner = botId ? botOf(botId) : Bot
+    if (!owner) throw new GuobaError('指定的 Bot 账号当前不在线')
     return type === 'group' ? owner.pickGroup(target) : owner.pickUser(target)
   }
 }

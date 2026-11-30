@@ -206,10 +206,11 @@ export async function request<T = any>(
     }
     return (raw ? data : data.result) as T
   } catch (error: any) {
-    const text = normalizeError(error)
+    const canceled=axios.isCancel(error)||error?.code==='ERR_CANCELED'
+    const text = canceled?'已取消传输':normalizeError(error)
     // 401 已经在拦截器里统一提示过了，这里不再重复弹
     // 二级密码拦下的请求会切到锁屏页、冻结会切到冻结页，也不弹普通错误提示
-    if (showError && !error?.unauthorized && !error?.gateBlocked && !error?.frozen) {
+    if (showError && !canceled && !error?.unauthorized && !error?.gateBlocked && !error?.frozen) {
       message.error(text)
     }
     throw new ApiError(text, error?.status ?? error?.response?.status, error?.code ?? error?.response?.data?.code)
@@ -229,3 +230,12 @@ export const del = <T = any>(url: string, data?: any, options?: RequestOptions) 
   request<T>({ url, method: 'delete', data }, options)
 
 export default http
+
+export interface UploadOptions {
+  onProgress?: (loaded: number, total?: number) => void
+  signal?: AbortSignal
+}
+/** 仅文件传输取消主动超时，其余接口继续保留60秒保护。 */
+export const upload = <T = any>(url: string, data: FormData, options: UploadOptions = {}) =>
+  request<T>({url, method: 'post', data, timeout: 0, signal: options.signal,
+    onUploadProgress: (event) => options.onProgress?.(event.loaded, event.total)})

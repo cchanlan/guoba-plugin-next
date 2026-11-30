@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import {randomUUID} from 'node:crypto'
 import zlib from 'node:zlib'
 import {promisify} from 'node:util'
 import {Readable, Transform} from 'node:stream'
@@ -326,13 +327,23 @@ export class ZipWriter {
 
   /** 顺序写，同时推进 pos */
   async #write(buf) {
-    await this.fh.write(buf, 0, buf.length, this.pos)
-    this.pos += buf.length
+    let written = 0
+    while (written < buf.length) {
+      const {bytesWritten} = await this.fh.write(buf, written, buf.length - written, this.pos + written)
+      if (!bytesWritten) throw new Error('ZIP 写入未完成')
+      written += bytesWritten
+    }
+    this.pos += written
   }
 
   /** 定点回填（不动 pos），写完数据回来补 crc / 长度 */
   async #patch(buf, position) {
-    await this.fh.write(buf, 0, buf.length, position)
+    let written = 0
+    while (written < buf.length) {
+      const {bytesWritten} = await this.fh.write(buf, written, buf.length - written, position + written)
+      if (!bytesWritten) throw new Error('ZIP 头部回填未完成')
+      written += bytesWritten
+    }
   }
 
   /**
@@ -559,7 +570,8 @@ export function createZipStream(entries, opts = {}) {
         } else {
           handle = await fs.promises.open(item.abs, 'r')
         }
-      } catch {
+      } catch (err) {
+        if (opts.strict) throw new Error(`文件读取失败，打包已中止：${name}`, {cause:err})
         continue
       }
       try {
@@ -674,13 +686,23 @@ async function* streamEntry(name, handle, item, offset, level, zip64Limit) {
   }
 }
 
+/** 同步读必须完整，不能把短读后补零的缓冲当成合法 ZIP 元数据。 */
+function readExact(fd, buffer, position) {
+  let read = 0
+  while (read < buffer.length) {
+    const n = fs.readSync(fd, buffer, read, buffer.length - read, position + read)
+    if (!n) throw new Error('ZIP 文件不完整')
+    read += n
+  }
+}
+
 /** 从尾部找 EOCD。comment 最长 65535，加上 22 字节头，读这么多够了 */
 function findEocd(fd, fileSize) {
   const len = Math.min(fileSize, 65557 + 22)
   const buf = Buffer.alloc(len)
-  fs.readSync(fd, buf, 0, len, fileSize - len)
+  readExact(fd, buf, fileSize - len)
   for (let i = len - 22; i >= 0; i--) {
-    if (buf.readUInt32LE(i) === SIG_EOCD) {
+    if (buf.readUInt32LE(i) === SIG_EOCD && i + 22 + buf.readUInt16LE(i + 20) === len) {
       return {buf, at: i, base: fileSize - len}
     }
   }
@@ -724,43 +746,53 @@ function parseZip64Extra(extra, need) {
 export function readEntries(absPath) {
   const fd = fs.openSync(absPath, 'r')
   try {
-    const fileSize = fs.statSync(absPath).size
+    const fileSize = fs.fstatSync(fd).size
     if (fileSize < 22) throw new Error('不是有效的 zip 文件（太小）')
     const found = findEocd(fd, fileSize)
-    if (!found) throw new Error('不是有效的 zip 文件（找不到 EOCD）')
+    if (!found) throw new Error('不是有效的 zip 文件（找不到完整 EOCD）')
     const {buf, at, base} = found
-
-    let count = buf.readUInt16LE(at + 8)
+    if (buf.readUInt16LE(at + 4) || buf.readUInt16LE(at + 6)) throw new Error('不支持分卷 ZIP')
+    let count = buf.readUInt16LE(at + 10)
     let cdSize = buf.readUInt32LE(at + 12)
     let cdStart = buf.readUInt32LE(at + 16)
+    let directoryEnd = base + at
     const commentLen = buf.readUInt16LE(at + 20)
-    const comment = commentLen ? buf.subarray(at + 22, at + 22 + commentLen).toString('utf8') : ''
-
-    // 有哨兵就说明真值在 zip64 EOCD 里，locator 紧贴在 EOCD 前面。
-    // 注意 count 恰好是 65535 的普通包也会撞上这个判断，所以签名对不上就沿用 32 位值
+    const comment = buf.subarray(at + 22, at + 22 + commentLen).toString('utf8')
     if (count === U16_MAX || cdSize === U32_MAX || cdStart === U32_MAX) {
       const locPos = base + at - 20
       if (locPos >= 0) {
         const loc = Buffer.alloc(20)
-        fs.readSync(fd, loc, 0, 20, locPos)
+        readExact(fd, loc, locPos)
         if (loc.readUInt32LE(0) === SIG_ZIP64_LOCATOR) {
+          if (loc.readUInt32LE(4) || loc.readUInt32LE(16) !== 1) throw new Error('不支持分卷 ZIP64')
           const zPos = Number(loc.readBigUInt64LE(8))
+          if (!Number.isSafeInteger(zPos) || zPos < 0 || zPos + 56 > locPos) throw new Error('ZIP64 目录位置越界')
           const z = Buffer.alloc(56)
-          fs.readSync(fd, z, 0, 56, zPos)
-          if (z.readUInt32LE(0) !== SIG_ZIP64_EOCD) throw new Error('zip64 EOCD 缺失')
+          readExact(fd, z, zPos)
+          if (z.readUInt32LE(0) !== SIG_ZIP64_EOCD) throw new Error('ZIP64 EOCD 缺失')
+          if (z.readUInt32LE(16) || z.readUInt32LE(20)) throw new Error('不支持分卷 ZIP64')
           count = Number(z.readBigUInt64LE(32))
           cdSize = Number(z.readBigUInt64LE(40))
           cdStart = Number(z.readBigUInt64LE(48))
+          directoryEnd = zPos
         }
       }
     }
-
+    // 在申请内存之前检查物理边界，外部包不能用伪造4GiB目录拖垮整个Bot。
+    if (![count, cdSize, cdStart].every(n => Number.isSafeInteger(n) && n >= 0)
+      || count > 1000000 || cdSize > 128 * 1024 * 1024
+      || cdStart + cdSize > directoryEnd || count * 46 > cdSize) {
+      throw new Error('ZIP 中央目录越界、过大或条目数不合法')
+    }
     const cd = Buffer.alloc(cdSize)
-    fs.readSync(fd, cd, 0, cdSize, cdStart)
+    readExact(fd, cd, cdStart)
     const entries = []
+    const names = new Set()
     let p = 0
-    for (let i = 0; i < count && p + 46 <= cd.length; i++) {
-      if (cd.readUInt32LE(p) !== SIG_CENTRAL) break
+    for (let i = 0; i < count; i++) {
+      if (p + 46 > cd.length || cd.readUInt32LE(p) !== SIG_CENTRAL) throw new Error('ZIP 中央目录不完整')
+      const flags = cd.readUInt16LE(p + 8)
+      if (flags & 1) throw new Error('不支持加密 ZIP')
       const method = cd.readUInt16LE(p + 10)
       const time = cd.readUInt16LE(p + 12)
       const date = cd.readUInt16LE(p + 14)
@@ -772,32 +804,30 @@ export function readEntries(absPath) {
       const commentLength = cd.readUInt16LE(p + 32)
       const externalAttr = cd.readUInt32LE(p + 38)
       let offset = cd.readUInt32LE(p + 42)
-      // 我们自己写的包一定是 UTF-8；别家的包 bit 11 没设时也基本是 UTF-8，统一按它解
+      const next = p + 46 + nameLen + extraLen + commentLength
+      if (!nameLen || next > cd.length) throw new Error('ZIP 文件名或附加字段不完整')
       const name = cd.subarray(p + 46, p + 46 + nameLen).toString('utf8')
-      if (extraLen) {
-        const extra = cd.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen)
-        const need = {size: size === U32_MAX, csize: csize === U32_MAX, offset: offset === U32_MAX}
-        if (need.size || need.csize || need.offset) {
-          const z = parseZip64Extra(extra, need)
-          if (z.size !== undefined) size = z.size
-          if (z.csize !== undefined) csize = z.csize
-          if (z.offset !== undefined) offset = z.offset
-        }
+      if (name.includes('\0') || names.has(name)) throw new Error('ZIP 存在非法或重复条目')
+      names.add(name)
+      const need = {size: size === U32_MAX, csize: csize === U32_MAX, offset: offset === U32_MAX}
+      if (need.size || need.csize || need.offset) {
+        const z = parseZip64Extra(cd.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen), need)
+        if ((need.size && z.size == null) || (need.csize && z.csize == null) || (need.offset && z.offset == null)) throw new Error('ZIP64 条目缺少长度或偏移')
+        if (need.size) size = z.size
+        if (need.csize) csize = z.csize
+        if (need.offset) offset = z.offset
       }
-      const mode = (externalAttr >>> 16) & 0o7777
+      if (![size, csize, offset].every(n => Number.isSafeInteger(n) && n >= 0)
+        || offset + 30 + csize > cdStart) throw new Error('ZIP 条目数据越界')
       entries.push({
-        name,
-        method,
-        crc,
-        csize,
-        size,
-        offset,
-        mode: mode || 0,
+        name, method, crc, csize, size, offset, dataEnd: cdStart,
+        mode: (externalAttr >>> 16) & 0o7777,
         isDir: name.endsWith('/') || !!(externalAttr & 0x10),
         mtime: fromDosDateTime(date, time),
       })
-      p += 46 + nameLen + extraLen + commentLength
+      p = next
     }
+    if (p !== cd.length) throw new Error('ZIP 中央目录条目数不一致')
     return {entries, comment}
   } finally {
     fs.closeSync(fd)
@@ -807,9 +837,12 @@ export function readEntries(absPath) {
 /** 数据区起始位置：local header 长度不固定（name / extra），得读出来算 */
 function dataOffset(fd, entry) {
   const head = Buffer.alloc(30)
-  fs.readSync(fd, head, 0, 30, entry.offset)
+  readExact(fd, head, entry.offset)
   if (head.readUInt32LE(0) !== SIG_LOCAL) throw new Error(`local header 损坏：${entry.name}`)
-  return entry.offset + 30 + head.readUInt16LE(26) + head.readUInt16LE(28)
+  if (head.readUInt16LE(6) & 1 || head.readUInt16LE(8) !== entry.method) throw new Error('ZIP 本地头与目录不一致')
+  const start = entry.offset + 30 + head.readUInt16LE(26) + head.readUInt16LE(28)
+  if (!Number.isSafeInteger(start) || start + entry.csize > (entry.dataEnd ?? fs.fstatSync(fd).size)) throw new Error('ZIP 文件内容越界')
+  return start
 }
 
 /**
@@ -818,13 +851,23 @@ function dataOffset(fd, entry) {
  * @param {object} entry {@link readEntries} 给出的条目
  * @return {Buffer}
  */
-export function readEntryBuffer(absPath, entry) {
+export function readEntryBuffer(absPath, entry, {maxSize = Infinity} = {}) {
   const fd = fs.openSync(absPath, 'r')
   try {
     const start = dataOffset(fd, entry)
+    if (![0, 8].includes(entry.method)) throw new Error(`不支持的压缩方式：${entry.method}`)
+    if (entry.size > maxSize || entry.csize > maxSize) throw new Error('文件超过读取限制')
     const raw = Buffer.alloc(entry.csize)
-    if (entry.csize) fs.readSync(fd, raw, 0, entry.csize, start)
-    const out = entry.method === 8 ? zlib.inflateRawSync(raw) : raw
+    let read = 0
+    while (read < raw.length) {
+      const n = fs.readSync(fd, raw, read, raw.length - read, start + read)
+      if (!n) throw new Error(`文件内容不完整：${entry.name}`)
+      read += n
+    }
+    const out = entry.method === 8
+      ? zlib.inflateRawSync(raw, Number.isFinite(maxSize) ? {maxOutputLength: maxSize} : {})
+      : raw
+    if (out.length !== entry.size) throw new Error(`文件长度不符：${entry.name}`)
     if (crc32(out) !== entry.crc) throw new Error(`CRC 校验失败：${entry.name}`)
     return out
   } finally {
@@ -838,45 +881,52 @@ export function readEntryBuffer(absPath, entry) {
  * @param {object} entry {@link readEntries} 给出的条目
  * @param {string} destAbs 目标文件绝对路径（调用方负责校验没越界）
  */
-export async function extractEntry(absPath, entry, destAbs) {
+export async function extractEntry(absPath, entry, destAbs, {checkCanceled, beforeCommit} = {}) {
+  checkCanceled?.()
   if (entry.isDir) {
     await fs.promises.mkdir(destAbs, {recursive: true})
     return
   }
+  if (![0, 8].includes(entry.method)) throw new Error(`不支持的压缩方式 ${entry.method}：${entry.name}`)
+  if (![entry.csize, entry.size].every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error('ZIP 文件长度不合法')
   await fs.promises.mkdir(path.dirname(destAbs), {recursive: true})
   const fd = fs.openSync(absPath, 'r')
   let start
+  try { start = dataOffset(fd, entry) } finally { fs.closeSync(fd) }
+  const tmp = path.join(path.dirname(destAbs), `.${path.basename(destAbs)}.guoba-restore-${randomUUID()}.tmp`)
+  let size = 0
+  let crc = 0
   try {
-    start = dataOffset(fd, entry)
-  } finally {
-    fs.closeSync(fd)
-  }
-
-  if (!entry.csize && !entry.size) {
-    // 空文件：建流反而麻烦
-    await fs.promises.writeFile(destAbs, '')
-  } else {
-    let crc = 0
-    const tap = new Transform({
-      transform(chunk, _enc, cb) {
-        crc = crc32(chunk, crc)
-        cb(null, chunk)
-      },
-    })
-    const rs = fs.createReadStream(absPath, {start, end: start + entry.csize - 1, highWaterMark: CHUNK_SIZE})
-    const steps = [rs]
-    if (entry.method === 8) steps.push(zlib.createInflateRaw({chunkSize: CHUNK_SIZE}))
-    else if (entry.method !== 0) throw new Error(`不支持的压缩方式 ${entry.method}：${entry.name}`)
-    steps.push(tap, fs.createWriteStream(destAbs))
-    await pipeline(...steps)
-    if (crc !== entry.crc) {
-      await fs.promises.rm(destAbs, {force: true}).catch(() => {})
-      throw new Error(`CRC 校验失败：${entry.name}`)
+    if (!entry.csize) {
+      if (entry.size || entry.crc) throw new Error(`空文件长度或 CRC 不一致：${entry.name}`)
+      await fs.promises.writeFile(tmp, '', {flag: 'wx', mode: 0o600})
+    } else {
+      const tap = new Transform({
+        transform(chunk, _enc, cb) {
+          try {
+            checkCanceled?.()
+            size += chunk.length
+            if (size > entry.size) throw new Error(`解压长度超过备份声明：${entry.name}`)
+            crc = crc32(chunk, crc)
+            cb(null, chunk)
+          } catch (err) { cb(err) }
+        },
+      })
+      const rs = fs.createReadStream(absPath, {start, end: start + entry.csize - 1, highWaterMark: CHUNK_SIZE})
+      const steps = [rs]
+      if (entry.method === 8) steps.push(zlib.createInflateRaw({chunkSize: CHUNK_SIZE}))
+      steps.push(tap, fs.createWriteStream(tmp, {flags: 'wx', mode: 0o600}))
+      await pipeline(...steps)
+      if (size !== entry.size || crc !== entry.crc) throw new Error(`长度或 CRC 校验失败：${entry.name}`)
     }
-  }
-  if (entry.mode) await fs.promises.chmod(destAbs, entry.mode).catch(() => {})
-  if (entry.mtime instanceof Date && !Number.isNaN(entry.mtime.getTime())) {
-    await fs.promises.utimes(destAbs, entry.mtime, entry.mtime).catch(() => {})
+    await beforeCommit?.(tmp)
+    checkCanceled?.()
+    if (entry.mode) await fs.promises.chmod(tmp, entry.mode & 0o777)
+    if (entry.mtime instanceof Date && !Number.isNaN(entry.mtime.getTime())) await fs.promises.utimes(tmp, entry.mtime, entry.mtime)
+    // 只有完整解压并验证后才替换目标，新文件失败也不会留下半文件。
+    await fs.promises.rename(tmp, destAbs)
+  } finally {
+    await fs.promises.rm(tmp, {force: true}).catch(() => {})
   }
 }
 
@@ -891,6 +941,8 @@ export async function extractEntry(absPath, entry, destAbs) {
  * @return {string|null} 合法则返回绝对路径，越界返回 null
  */
 export function safeJoin(rootAbs, entryName) {
+  rootAbs = path.resolve(rootAbs)
+  try { if (fs.lstatSync(rootAbs).isSymbolicLink()) return null } catch (err) { if (err?.code !== 'ENOENT') return null }
   const rel = normalizeEntryName(entryName).replace(/\/+$/, '')
   const parts = rel.split('/')
   if (!rel || parts.includes('..')) return null

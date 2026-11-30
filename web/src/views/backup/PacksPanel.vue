@@ -5,6 +5,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import GIcon from '@/components/GIcon.vue'
+import UploadSessionsPanel from '@/components/UploadSessionsPanel.vue'
+import {useResumableUpload} from '@/composables/useResumableUpload'
+import TransferPanel from '@/components/TransferPanel.vue'
+import {useTransfers} from '@/composables/useTransfers'
 import {
   apiBackupList,
   apiBackupRemove,
@@ -20,10 +24,12 @@ const emit = defineEmits<{ restore: [string] }>()
 
 const appStore = useAppStore()
 /** 下载先换一张短期票据，URL 里不再带登录令牌 */
+const transfers=useTransfers()
+const resumableUpload=useResumableUpload()
 async function downloadPack(file: string) {
   try {
     const { ticket } = await apiCreateMediaTicket('backup')
-    window.location.href = backupDownloadUrl(file, ticket)
+    await transfers.download('backup',file,file,backupDownloadUrl(file,ticket))
   } catch {
     // 错误已由请求层提示
   }
@@ -90,24 +96,20 @@ function onUploadChange(e: Event) {
 async function upload(files: File[]) {
   uploading.value = true
   try {
-    const fd = new FormData()
-    for (const f of files) fd.append('files', f)
-    const saved = await apiBackupUpload(fd)
+    const saved = await resumableUpload(files,'backup','')
     message.success(`已上传 ${saved.length} 个备份包`)
-    await load()
-  } catch {
-    // 错误已由请求层弹出（含「不是有效的锅巴备份包」）
-  } finally {
-    uploading.value = false
-  }
+  } catch(err){message.warning((err as Error).message)}
+  finally {uploading.value=false;await load()}
 }
 
-defineExpose({ load })
+defineExpose({load})
 onMounted(load)
 </script>
 
 <template>
   <div class="g-bk-packs">
+    <div style="margin-bottom:12px"><UploadSessionsPanel /></div>
+    <TransferPanel />
     <div class="g-bk-tip">
       <p>
         备份包存在服务器 <code>data/guoba/backups/</code>。搬家时把包下载下来，
@@ -136,7 +138,7 @@ onMounted(load)
             <span>{{ f.name }}</span>
           </div>
           <div v-if="f.summary?.note" class="g-bk-pack-note">{{ f.summary.note }}</div>
-          <div v-else-if="!f.summary" class="g-bk-pack-bad">读不出 manifest，可能不是锅巴的包</div>
+          <div v-else-if="!f.summary" class="g-bk-pack-bad">{{ f.readError || '清单暂时无法读取，请重新读取备份包' }}</div>
           <div class="g-bk-card-meta">
             <template v-if="f.summary">
               {{ f.summary.entries }} 个条目 · {{ f.summary.plugins }} 个插件 ·
@@ -178,7 +180,7 @@ onMounted(load)
             <span>{{ record.name }}</span>
           </div>
           <div v-if="record.summary?.note" class="g-bk-pack-note">{{ record.summary.note }}</div>
-          <div v-else-if="!record.summary" class="g-bk-pack-bad">读不出 manifest，可能不是锅巴的包</div>
+          <div v-else-if="!record.summary" class="g-bk-pack-bad">{{ record.readError || '清单暂时无法读取，请重新读取备份包' }}</div>
         </template>
 
         <template v-else-if="column.key === 'summary'">

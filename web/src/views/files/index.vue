@@ -13,6 +13,9 @@ import { useAppStore } from '@/stores/app'
 import FilesPcView from './components/FilesPcView.vue'
 import FilesMobileView from './components/FilesMobileView.vue'
 import FilesDialogs from './components/FilesDialogs.vue'
+import RecycleBinPanel from './components/RecycleBinPanel.vue'
+import UploadSessionsPanel from '@/components/UploadSessionsPanel.vue'
+import TransferPanel from '@/components/TransferPanel.vue'
 import { useFileManager } from './useFileManager'
 
 const appStore = useAppStore()
@@ -26,11 +29,14 @@ const { vm, uploadEl, uploadDirEl } = useFileManager()
     <div class="g-page-head">
       <h2 class="g-page-title">文件管理</h2>
       <p class="g-page-desc">
-        设置并通过二级密码后，可修改 <b>云崽根目录</b>下的文件；未设置时，仅允许写入指定目录。
+        设置并通过二级密码后，可编辑、上传、重命名及删除 <b>云崽根目录</b>下的文件和目录；未设置时，仅允许写入指定目录。
         单击文件可预览，文本编辑限 2 MB，二进制文件只能下载。
         文件夹的大小要点「计算」才算，下载文件夹会打包成 zip。
       </p>
     </div>
+
+    <div class="safe-tools"><RecycleBinPanel @changed="vm.load" /><UploadSessionsPanel /></div>
+    <TransferPanel />
 
     <FilesPcView
       v-if="!isMobile"
@@ -60,3 +66,5 @@ const { vm, uploadEl, uploadDirEl } = useFileManager()
     <FilesDialogs :vm="vm" />
   </div>
 </template>
+
+<style scoped>.safe-tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}</style>

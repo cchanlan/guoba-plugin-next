@@ -20,6 +20,9 @@ const NAPCAT_RE = /napcat/i
  *   `unsupported` 为 true 时不必把 Packet-plugin 的原始报错抛给用户看，`note` 才是有用的那句
  */
 export function packetSupport(bot) {
+  if (/milky/i.test(String(bot?.adapter?.id ?? bot?.adapter?.name ?? bot?.version?.name ?? ''))) {
+    return {unsupported:true,label:'Milky',note:'当前使用 Milky 协议，未提供 OneBot send_packet 扩展；可查看消息段和原始消息，不能读取 protobuf。'}
+  }
   /**
    * 认 `app_name`，别认 `version.name`。
    *

@@ -125,10 +125,11 @@ const rowSelection = computed(() => ({
       </button>
       <template v-for="cr in vm.breadcrumbs" :key="cr.path">
         <GIcon icon="ant-design:right-outlined" :size="11" class="g-files-sep" />
-        <button type="button" class="g-files-crumb-btn" @click="vm.goBreadcrumb(cr.path)">
+        <button type="button" class="g-files-crumb-btn" :title="cr.path===vm.currentPath?'点击复制完整路径':'进入目录'" @click="cr.path===vm.currentPath?vm.copyPath(cr.path):vm.goBreadcrumb(cr.path)">
           {{ cr.name }}
         </button>
       </template>
+      <button type="button" class="g-files-crumb-btn" title="复制当前目录完整路径" @click="vm.copyPath()"><GIcon icon="ant-design:copy-outlined" :size="14" /></button>
     </div>
 
     <!-- 手机上的桌面版：只留四个常用，其余收进「更多」，别让工具栏吃掉半屏 -->
@@ -295,6 +296,7 @@ const rowSelection = computed(() => ({
         <a
           class="g-files-op"
           :href="vm.downloadUrl(record)"
+          @click.prevent="vm.downloadFile(record)"
           :title="record.isDir ? '打包成 zip 下载' : '下载'"
         >
           <GIcon

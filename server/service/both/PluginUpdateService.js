@@ -1,3 +1,6 @@
+import {FileBoundary} from '../../utils/fileBoundary.js'
+import {PluginUpdatePreviewStore} from '../../utils/pluginUpdatePreviewStore.js'
+import {previewUpdateRepo,snapshotUpdateRepo,previewUpdateDiff} from '../../utils/pluginUpdatePreview.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
@@ -52,6 +55,7 @@ const MODE_TEXT = {
 export class PluginUpdateService extends Service {
 
   /** 当前任务，只允许一个在跑（更新会动 git 工作区，并发就是互相踩） */
+  #previewBusy = false
   #task = null
   #logs = []
   #seq = 0
@@ -66,7 +70,9 @@ export class PluginUpdateService extends Service {
 
   constructor(app, root) {
     super(app)
-    this.root = root || _paths.root
+    this.boundary=new FileBoundary(root || _paths.root)
+    this.root = this.boundary.root
+    this.previews=new PluginUpdatePreviewStore(this.boundary)
     this.pluginsPath = path.join(this.root, 'plugins')
   }
 
@@ -200,7 +206,61 @@ export class PluginUpdateService extends Service {
    * @param {boolean} [opts.npmInstall] package.json 变了要不要装依赖，默认要
    * @param {boolean} [opts.restart] 全部完成后是否重启 Bot，默认不重启
    */
-  update({names, mode = 'safe', npmInstall = true, restart = false} = {}) {
+  #previewDir(name){
+    const dir=this.#dirOf(name)
+    this.boundary.openDir(dir).close()
+    return dir
+  }
+  #assertPreviewAvailable(){
+    if(this.#previewBusy||(this.#task&&!this.#task.done))throw new GuobaError('已有插件任务或预览在处理，请稍后重试')
+  }
+  async previewUpdate({names,mode='safe',npmInstall=true,restart=false}={},owner,{checkCanceled=()=>{},onSpawn}={}){
+    this.#assertPreviewAvailable()
+    if(!UPDATE_MODES.has(mode))throw new GuobaError('更新模式不合法')
+    const picked=[...new Set((Array.isArray(names)?names:[]).map(n=>String(n??'').trim()).filter(Boolean))]
+    if(!picked.length||picked.length>50)throw new GuobaError('请选择1至50个插件，更多请分批更新')
+    const dirs=new Map(picked.map(name=>[name,this.#previewDir(name)]))
+    this.#previewBusy=true
+    try{
+      const items=[]
+      for(const name of picked){
+        checkCanceled()
+        try{items.push({name,...await previewUpdateRepo(dirs.get(name),{mode,fetch:true,checkCanceled,onSpawn})})}
+        catch(e){
+          checkCanceled()
+          logger.warn(`[Guoba] 插件 ${name} 更新预览失败：${e.message}`)
+          items.push({name,disposition:'skip',reason:e.message,signature:'',before:'',target:'',branch:'',upstream:'',remote:'',ahead:0,behind:0,simulationError:'',simulated:false,files:[],counts:{total:0,local:0,remote:0,conflicts:0,collisions:0,overlap:0}})
+        }
+      }
+      checkCanceled()
+      return this.previews.create(owner,{names:picked,mode,npmInstall:npmInstall!==false,restart:restart===true},items)
+    }finally{this.#previewBusy=false}
+  }
+  async updatePreviewDiff(token,owner,name,file){
+    const record=this.previews.read(token,owner),item=record.items.find(i=>i.name===name)
+    if(!item?.signature)throw new GuobaError('此插件没有可查看的有效预览')
+    return previewUpdateDiff(this.#previewDir(name),item,file)
+  }
+  async updateFromPreview(token,owner){
+    this.#assertPreviewAvailable()
+    this.#previewBusy=true
+    let record
+    try{
+      record=this.previews.read(token,owner)
+      if(!record.items.some(i=>i.disposition==='update'))throw new GuobaError('本次预览没有可以更新的插件，请返回调整选择或先处理冲突')
+      for(const item of record.items){
+        if(!item.signature)continue
+        const current=await snapshotUpdateRepo(this.#previewDir(item.name))
+        if(current.signature!==item.signature)throw new GuobaError(`插件 ${item.name} 的文件或上游引用已变化，请重新预览`)
+      }
+      this.previews.consume(record)
+      this.#previewBusy=false
+      try{return this.update({...record.options,expectedPreviews:record.items})}
+      catch(e){this.previews.restore(record);throw e}
+    }finally{this.#previewBusy=false}
+  }
+
+  update({names, mode = 'safe', npmInstall = true, restart = false, expectedPreviews} = {}) {
     const picked = (Array.isArray(names) ? names : []).map((n) => String(n ?? '').trim()).filter(Boolean)
     if (!picked.length) throw new GuobaError('没有选择要更新的插件')
     if (!UPDATE_MODES.has(mode)) throw new GuobaError(`未知的更新模式：${mode}`)
@@ -208,17 +268,17 @@ export class PluginUpdateService extends Service {
     for (const name of picked) this.#dirOf(name)
     this.#startTask('update')
     this.#task.mode = mode
-    this.#runUpdate(picked, {mode, npmInstall, restart}).catch((err) => this.#failTask(err))
+    this.#runUpdate(picked, {mode, npmInstall, restart, expectedPreviews}).catch((err) => this.#failTask(err))
     return this.taskStatus()
   }
 
-  async #runUpdate(names, {mode, npmInstall, restart}) {
+  async #runUpdate(names, {mode, npmInstall, restart, expectedPreviews}) {
     this.#task.total = names.length
     this.#log(`开始更新 ${names.length} 个插件（模式：${MODE_TEXT[mode]}）`)
     const items = []
     for (const name of names) {
       this.#throwIfCanceled()
-      items.push(await this.#updateOne(name, {mode, npmInstall}))
+      items.push(await this.#updateOne(name, {mode, npmInstall,expectedPreview:expectedPreviews?.find(i=>i.name===name)}))
       this.#task.current++
     }
 
@@ -228,7 +288,7 @@ export class PluginUpdateService extends Service {
       + `，跳过 ${items.length - updated.length - failed.length} 个`
       + `，失败 ${failed.length} 个`)
     // 依赖没装上就别重启：那样只会满屏缺模块报错，还不如让用户先看日志
-    const depsFailed = items.some((it) => it.deps && !it.deps.ok)
+    const depsFailed = items.some((it) => (it.deps && !it.deps.ok) || it.stash === 'kept')
     const restartSkipped = restart && (!updated.length || depsFailed)
     if (restartSkipped) {
       this.#log(depsFailed
@@ -248,10 +308,10 @@ export class PluginUpdateService extends Service {
   /**
    * 更新一个插件：git 那一套交给 {@link updateRepo}，这里只管日志前缀、装依赖和回滚记录。
    */
-  async #updateOne(name, {mode, npmInstall}) {
+  async #updateOne(name, {mode, npmInstall,expectedPreview}) {
     const dir = this.#dirOf(name)
     const res = await updateRepo(dir, {
-      mode,
+      mode,expectedPreview,checkCanceled:()=>this.#throwIfCanceled(),
       log: (text, level) => this.#log(text.startsWith('  ') ? text : `${name}：${text}`, level),
       onSpawn: (child) => this.#track(child),
     })
@@ -267,7 +327,8 @@ export class PluginUpdateService extends Service {
     }
     if (res.status !== 'updated') return out
 
-    if (npmInstall && res.depsChanged) {
+    if(res.stash==='kept')this.#log(`${name}：本地改动未能放回，已跳过依赖安装和自动重启，请先手动处理冲突`,'error')
+    if (npmInstall && res.depsChanged && res.stash!=='kept') {
       this.#log(`${name}：依赖文件有变化，开始装依赖`)
       out.deps = await installPluginDeps(this.root, name, {
         spawnLogged: (cmd, args, opts) => this.#spawnLogged(cmd, args, opts),
@@ -605,6 +666,7 @@ export class PluginUpdateService extends Service {
   // ------------------------------------------------------------------ 任务
 
   #startTask(type) {
+    if(this.#previewBusy)throw new GuobaError('插件更新预览正在处理，请稍后重试')
     if (this.#task && !this.#task.done) throw new GuobaError('已有任务在跑，请等它结束')
     this.#canceled = false
     this.#logs = []

@@ -1,6 +1,7 @@
+import {isMilky,milkyData} from './model/milky.js'
 import {GuobaError, Service} from '#guoba.framework';
 import {toPairsMap} from '#guoba.utils'
-import {ensureContacts} from './model/bots.js'
+import {ensureContacts, botOf} from './model/bots.js'
 
 /** 单次群发的目标数上限，再多就该用插件自己写定时任务了 */
 const MAX_TARGETS = 500
@@ -54,7 +55,8 @@ export class OicqService extends Service {
   #pick(type, id, botId) {
     id = Number(id) || id
     botId = botId ? (Number(botId) || botId) : null
-    const owner = (botId != null && Bot.bots?.[botId]) || Bot
+    const owner = botId != null ? botOf(botId) : Bot
+    if(!owner) throw new GuobaError('指定的 Bot 账号当前不在线')
     return type === 'group' ? owner.pickGroup(id) : owner.pickUser(id)
   }
 
@@ -81,7 +83,8 @@ export class OicqService extends Service {
     if (typeof user?.delete !== 'function') {
       throw new GuobaError('当前适配器不支持删除好友')
     }
-    await user.delete()
+    const result=await user.delete()
+    if(isMilky(botOf(botId)))milkyData(result)
     return {userId: Number(userId) || userId}
   }
 
@@ -94,7 +97,8 @@ export class OicqService extends Service {
     if (typeof group?.quit !== 'function') {
       throw new GuobaError('当前适配器不支持退出群聊')
     }
-    await group.quit(!!isDismiss)
+    const result=await group.quit(!!isDismiss)
+    if(isMilky(botOf(botId)))milkyData(result)
     return {groupId: Number(groupId) || groupId, isDismiss: !!isDismiss}
   }
 
@@ -217,7 +221,8 @@ export class OicqService extends Service {
         if (!target?.sendMsg) {
           throw new Error('未找到可用的发送对象')
         }
-        await target.sendMsg(task.msg)
+        const result=await target.sendMsg(task.msg)
+        if(isMilky(botOf(item.botId)))milkyData(result)
         task.sent++
       } catch (e) {
         task.failed++

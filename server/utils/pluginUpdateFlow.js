@@ -1,3 +1,4 @@
+import {snapshotUpdateRepo} from './pluginUpdatePreview.js'
 import path from 'node:path'
 import {
   commitsBetween, fastForward, fetchRepo, firstLine, readRepoInfo,
@@ -29,11 +30,13 @@ export const UPDATE_MODES = new Set(['safe', 'stash', 'force'])
  * @return {Promise<object>} `status`：updated / up-to-date / skipped / failed。
  *   跳过和失败都会在 `reason` 里写清原因 —— 一排「跳过」而不说为什么是最气人的
  */
-export async function updateRepo(dir, {mode = 'safe', log = () => {}, onSpawn} = {}) {
+export async function updateRepo(dir, {mode = 'safe', log = () => {}, onSpawn, expectedPreview, checkCanceled = () => {}} = {}) {
   const out = {
     status: 'skipped', reason: '', from: '', to: '', before: '', after: '',
     commits: [], stash: '', depsChanged: false,
   }
+  if(expectedPreview?.disposition!=='update'&&expectedPreview)return {...out,reason:expectedPreview.reason||'本次预览已跳过此插件'}
+  checkCanceled()
   let info = await readRepoInfo(dir)
   if (!info.updatable) {
     log(info.reason, 'warn')
@@ -48,7 +51,17 @@ export async function updateRepo(dir, {mode = 'safe', log = () => {}, onSpawn} =
     return {...out, status: 'failed', reason: `拉取失败：${reason}`}
   }
 
+  checkCanceled()
+  if(expectedPreview){
+    try{
+      const current=await snapshotUpdateRepo(dir,{checkCanceled,onSpawn})
+      if(current.signature!==expectedPreview.signature)return {...out,status:'failed',reason:'插件文件或上游引用已变化，未执行更新；请重新预览'}
+      // 从这里起使用已经确认的提交ID，不再使用可被其他fetch改变的分支名。
+    }catch(e){return {...out,status:'failed',reason:e.message}}
+  }
   info = await readRepoInfo(dir)
+  if(expectedPreview)info.upstream=expectedPreview.target
+  checkCanceled()
   if (info.behind === 0) {
     log('已是最新')
     return {...out, status: 'up-to-date', reason: '已是最新', before: info.commit, after: info.commit}

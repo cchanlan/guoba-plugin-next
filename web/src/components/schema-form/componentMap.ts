@@ -25,6 +25,7 @@ import GColorPicker from './components/GColorPicker.vue'
 import GUpload from './components/GUpload.vue'
 import EasyCron from './components/EasyCron.vue'
 import GButtons from './components/GButtons.vue'
+import GGithubProxy from './components/GGithubProxy.vue'
 
 /**
  * schema 里的 component 名 → 实际组件。
@@ -62,6 +63,7 @@ export const componentMap: Record<string, Component> = {
   GUpload,
   EasyCron,
   GButtons,
+  GGithubProxy,
 }
 
 /** 这些组件用 v-model:checked 而不是 v-model:value */
@@ -72,6 +74,7 @@ export const NO_MODEL_COMPONENTS = new Set(['GButtons'])
 
 /** 这些组件天然占满整行，标签放在上方更好看 */
 export const BLOCK_COMPONENTS = new Set([
+  'GGithubProxy',
   'GSubForm',
   'InputTextArea',
   'Textarea',

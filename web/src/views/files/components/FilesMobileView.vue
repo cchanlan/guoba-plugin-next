@@ -37,7 +37,7 @@ function onCardMenuClick(info: { key: string | number }, f: FsFile) {
   if (key === 'open') void props.vm.onOpen(f)
   else if (key === 'edit') void props.vm.onEdit(f)
   else if (key === 'size') void props.vm.calcSize(f)
-  else if (key === 'download') props.vm.triggerDownload(props.vm.downloadUrl(f))
+  else if (key === 'download') props.vm.downloadFile(f)
   else if (key === 'rename') props.vm.openRename(f)
   else if (key === 'delete') props.vm.confirmDelete(f)
 }
@@ -62,10 +62,11 @@ function onCardMenuClick(info: { key: string | number }, f: FsFile) {
       </button>
       <template v-for="cr in vm.breadcrumbs" :key="cr.path">
         <GIcon icon="ant-design:right-outlined" :size="11" class="g-files-sep" />
-        <button type="button" class="g-files-crumb-btn" @click="vm.goBreadcrumb(cr.path)">
+        <button type="button" class="g-files-crumb-btn" :title="cr.path===vm.currentPath?'点击复制完整路径':'进入目录'" @click="cr.path===vm.currentPath?vm.copyPath(cr.path):vm.goBreadcrumb(cr.path)">
           {{ cr.name }}
         </button>
       </template>
+      <button type="button" class="g-files-crumb-btn" title="复制当前目录完整路径" @click="vm.copyPath()"><GIcon icon="ant-design:copy-outlined" :size="14" /></button>
     </div>
   </div>
 

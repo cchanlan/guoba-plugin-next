@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
+import {StringDecoder} from 'node:string_decoder'
 
 /**
  * git 仓库操作（插件更新用）。
@@ -60,20 +61,24 @@ function gitEnv() {
  *   调用方要能在「取消任务」时把它杀掉
  * @return {Promise<{ok: boolean, code: number, stdout: string, stderr: string, timedOut: boolean}>}
  */
-export function runGit(args, {cwd, timeout = DEFAULT_TIMEOUT, onLine, onSpawn} = {}) {
+export function runGit(args, {cwd, timeout = DEFAULT_TIMEOUT, onLine, onSpawn, env, input, maxOutput = Infinity} = {}) {
   return new Promise((resolve) => {
-    const child = spawn('git', args, {cwd, windowsHide: true, env: gitEnv()})
+    const child = spawn('git', args, {cwd, windowsHide: true, env: {...gitEnv(),...env}})
     onSpawn?.(child)
     let stdout = ''
     let stderr = ''
     let timedOut = false
+    let truncated = false, outputBytes = 0
+    const decoders=[new StringDecoder('utf8'),new StringDecoder('utf8')]
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
     }, timeout)
 
     const feed = (buf, isErr) => {
-      const text = String(buf)
+      outputBytes += buf.length
+      if(outputBytes>maxOutput){truncated=true;child.kill('SIGKILL');return}
+      const text = decoders[isErr?1:0].write(buf)
       if (isErr) stderr += text
       else stdout += text
       if (!onLine) return
@@ -82,6 +87,8 @@ export function runGit(args, {cwd, timeout = DEFAULT_TIMEOUT, onLine, onSpawn} =
         if (t) onLine(t)
       }
     }
+    child.stdin?.on('error',()=>{})
+    child.stdin?.end(input)
     child.stdout?.on('data', (b) => feed(b, false))
     child.stderr?.on('data', (b) => feed(b, true))
     child.on('error', (err) => {
@@ -91,10 +98,11 @@ export function runGit(args, {cwd, timeout = DEFAULT_TIMEOUT, onLine, onSpawn} =
     child.on('close', (code) => {
       clearTimeout(timer)
       resolve({
-        ok: !timedOut && code === 0,
+        ok: !timedOut && !truncated && code === 0,
         code: code ?? -1,
-        stdout,
-        stderr: timedOut ? `${stderr}\n命令超时（${timeout / 1000}s）已终止` : stderr,
+        stdout: stdout+decoders[0].end(),
+        truncated,
+        stderr: truncated ? '输出过大，已停止安全检查' : timedOut ? `${stderr}\n命令超时（${timeout / 1000}s）已终止` : stderr+decoders[1].end(),
         timedOut,
       })
     })
@@ -321,7 +329,7 @@ export async function readRepoInfo(dir) {
  */
 export async function fetchRepo(dir, remote = 'origin', opts = {}) {
   // --prune 清掉远端已删的分支引用，--no-tags 少传一堆没用的 tag
-  return runGit(['fetch', '--prune', '--no-tags', remote], {
+  return runGit(['fetch', '--prune', '--no-tags', '--', remote], {
     cwd: dir, timeout: opts.timeout ?? 120000, onLine: opts.onLine, onSpawn: opts.onSpawn,
   })
 }

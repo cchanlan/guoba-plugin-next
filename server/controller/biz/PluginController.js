@@ -1,4 +1,5 @@
-import {autowired, Result} from '#guoba.framework';
+import {transferOwner} from '../../utils/transferTracker.js'
+import {autowired, GuobaError, Result} from '#guoba.framework';
 import {ApiController, GuobaSupportMap, cfg} from '#guoba.platform'
 
 /**
@@ -44,6 +45,8 @@ export default class PluginController extends ApiController {
 
   pluginService = autowired('pluginService')
   pluginUpdateService = autowired('pluginUpdateService')
+  githubProxyService = autowired('githubProxyService')
+  pluginInstallService = autowired('pluginInstallService')
 
   constructor(guobaApp) {
     super('/plugin', guobaApp)
@@ -57,12 +60,18 @@ export default class PluginController extends ApiController {
 
     // 安装plugin
     this.put('/install', this.installPlugin)
+    this.post('/install/batch', this.installBatch)
+    this.get('/install/task', this.installTask)
+    this.post('/install/cancel', this.installCancel)
     // 卸载plugin
     this.put('/uninstall', this.uninstallPlugin)
 
     // 更新：list 只读本地 git 状态（快），check 才联网 fetch；两个耗时操作都是后台任务 + 轮询
+    this.post('/update/proxy-test', this.proxyTest)
     this.get('/update/list', this.updateList)
     this.post('/update/check', this.updateCheck)
+    this.post('/update/preview',this.updatePreview)
+    this.post('/update/preview-diff',this.updatePreviewDiff)
     this.post('/update/run', this.updateRun)
     this.get('/update/task', this.updateTask)
     this.post('/update/cancel', this.updateCancel)
@@ -92,6 +101,11 @@ export default class PluginController extends ApiController {
     this.post('/do/:pluginName/action', this.doAction)
   }
 
+  /** 插件配置内实时测速；不保存任何配置，受登录和二级密码保护。 */
+  async proxyTest(req) {
+    return Result.ok(await this.githubProxyService.test(req.body?.settings))
+  }
+
   /** 插件的 git 状态。不联网，behind 是上次 fetch 时的数据 */
   async updateList() {
     return Result.ok(await this.pluginUpdateService.list())
@@ -104,9 +118,23 @@ export default class PluginController extends ApiController {
   }
 
   /** 起一个更新任务 */
+  async updatePreview(req,res){
+    let stopped=false
+    const children=new Set()
+    const closed=()=>{if(!res.writableEnded){stopped=true;for(const child of children)child.kill('SIGKILL')}}
+    res.on('close',closed)
+    try{return Result.ok(await this.pluginUpdateService.previewUpdate(req.body||{},transferOwner(req.guobaToken),{
+      checkCanceled:()=>{if(stopped)throw new GuobaError('预览已取消，未修改插件文件')},
+      onSpawn:child=>{children.add(child);child.once('close',()=>children.delete(child));if(stopped)child.kill('SIGKILL')},
+    }))}finally{res.off('close',closed)}
+  }
+  async updatePreviewDiff(req){
+    const {token,name,path}=req.body||{}
+    return Result.ok(await this.pluginUpdateService.updatePreviewDiff(token,transferOwner(req.guobaToken),name,path))
+  }
   async updateRun(req) {
-    const {names, mode, npmInstall, restart} = req.body ?? {}
-    return Result.ok(this.pluginUpdateService.update({names, mode, npmInstall, restart}))
+    if(!req.body?.previewToken)throw new GuobaError('请刷新页面，先预览插件更新冲突再确认')
+    return Result.ok(await this.pluginUpdateService.updateFromPreview(req.body.previewToken,transferOwner(req.guobaToken)))
   }
 
   /** 任务状态 + 增量日志 */
@@ -206,6 +234,10 @@ export default class PluginController extends ApiController {
     let text = await this.pluginService.getReadmeText(link, force)
     return Result.ok(text)
   }
+
+  async installBatch(req) { return Result.ok(this.pluginInstallService.start(req.body??{})) }
+  async installTask() { return Result.ok(this.pluginInstallService.status()) }
+  async installCancel() { return Result.ok(this.pluginInstallService.cancel()) }
 
   async installPlugin(req) {
     let {link, autoRestart = true, autoNpmInstall = true} = req.body

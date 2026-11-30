@@ -1,4 +1,7 @@
+import {RecycleBin} from '../../utils/recycleBin.js'
+import {assertPublic, isManaged} from '../../utils/managedStorage.js'
 import path from 'node:path'
+import {decodeUploadName} from '../../utils/uploadName.js'
 import fs from 'node:fs'
 import {GuobaError, Service} from '#guoba.framework'
 import {_paths, cfg} from '#guoba.platform'
@@ -32,10 +35,13 @@ export default class FileService extends Service {
     super(guobaApp)
     this.boundary = new FileBoundary(root || _paths.root)
     this.root = this.boundary.root
+    this.recycle = new RecycleBin(this.boundary, () => cfg.get('fileManager.recycleBin'))
   }
 
   #resolve(rel = '') {
-    return this.boundary.resolve(rel)
+    const abs = this.boundary.resolve(rel)
+    assertPublic(this.boundary, abs)
+    return abs
   }
 
   /**
@@ -69,6 +75,7 @@ export default class FileService extends Service {
 
   /** 范围校验与实际路径检查分开；即便已验证二级密码也必须经过 FileBoundary。 */
   #assertWritable(abs, gateVerified) {
+    assertPublic(this.boundary, abs)
     const rel = path.relative(this.root, abs)
     if (!rel) throw new GuobaError('不能直接修改根目录')
     if (gateVerified === true || this.#writeScopes().includes(rel.split(path.sep)[0])) return
@@ -81,6 +88,7 @@ export default class FileService extends Service {
     const out = []
     for (const entry of this.boundary.list(dir)) {
       const name = entry.name
+      if(isManaged(path.relative(this.root,path.join(dir,name)))) continue
       try {
         const stat = this.boundary.stat(path.join(dir, name))
         if (stat.isFile() && stat.nlink !== 1) continue
@@ -156,6 +164,8 @@ export default class FileService extends Service {
     relativeParts(name)
     const abs = this.#resolve(rel)
     const target = path.join(path.dirname(abs), name)
+    assertPublic(this.boundary,abs,true)
+    assertPublic(this.boundary,target,true)
     this.#assertWritable(abs, gateVerified)
     this.#assertWritable(target, gateVerified)
     this.boundary.withParent(abs, (source, parent) => {
@@ -169,11 +179,31 @@ export default class FileService extends Service {
   }
 
   /** 删除文件或目录，不跟随目录内的链接。 */
-  remove(rel = '', gateVerified = false) {
+  async remove(rel, gateVerified = false, expectedRecycle) {
     const abs = this.#resolve(rel)
+    assertPublic(this.boundary,abs,true)
     this.#assertWritable(abs, gateVerified)
+    const enabled=this.recycle.settings().enabled
+    if(typeof expectedRecycle==='boolean' && expectedRecycle!==enabled)throw new GuobaError('回收站配置已变化，请刷新后重新确认删除')
+    if(enabled) return this.recycle.move(abs)
     this.boundary.remove(abs)
-    return {ok: true}
+    return {ok:true,recycled:false}
+  }
+
+  recycleList(gateVerified) {return this.recycle.list(abs=>this.#assertWritable(abs,gateVerified))}
+  recycleRestore(id,gateVerified) {return this.recycle.restore(id,abs=>this.#assertWritable(abs,gateVerified))}
+  recyclePurge(id,gateVerified) {return this.recycle.purge(id,abs=>this.#assertWritable(abs,gateVerified))}
+
+  /** 断点会话创建和提交均重新检查权限；不依赖旧的二级验证状态。 */
+  uploadTarget(rel, name, gateVerified, prepare = false) {
+    const dir=this.#resolve(rel), clean=this.#sanitizeName(name)
+    if(clean!==name || !clean) throw new GuobaError('文件名不合法，请重命名后上传')
+    relativeParts(clean)
+    const abs=path.join(dir,clean)
+    this.#assertWritable(abs,gateVerified)
+    if(prepare)this.boundary.mkdirParents(dir)
+    this.boundary.openDir(dir).close()
+    return abs
   }
 
   /**
@@ -190,45 +220,61 @@ export default class FileService extends Service {
     const list = Array.isArray(files) ? files : [files]
     if (!list.length) throw new GuobaError('没有收到文件')
     const relList = Array.isArray(relPaths) ? relPaths : []
-    const saved = []
+    if (relPaths != null && !Array.isArray(relPaths)) throw new GuobaError('上传文件夹路径格式不合法')
+    if (relList.length && relList.length !== list.length) throw new GuobaError('上传文件与路径数量不一致')
+    const plan = []
     for (let i = 0; i < list.length; i++) {
       const f = list[i]
-      if (!f?.path || !f?.originalname) continue
+      if (!f?.path || !f?.originalname) throw new GuobaError('上传文件不完整，请重试')
       if (Number(f.size) > MAX_UPLOAD_SIZE) {
         throw new GuobaError(`文件过大（上限 ${MAX_UPLOAD_SIZE / 1024 / 1024}MB）`)
       }
-      const name = this.#sanitizeName(f.originalname)
+      const name = this.#sanitizeName(decodeUploadName(f.originalname))
       relativeParts(name)
       if (!name) throw new GuobaError('文件名不合法')
       const subdirs = relList[i] == null ? [] : relativeParts(relList[i]).slice(0, -1)
       const targetDir = path.join(dir, ...subdirs)
       this.#assertWritable(path.join(targetDir, name), gateVerified)
-      this.boundary.mkdirParents(targetDir)
-      const parent = this.boundary.openDir(targetDir)
-      try {
-        const ext = path.extname(name)
-        let dest = path.join(parent.path, name)
-        for (let attempt = 0; ; attempt++) {
-          try {
-            // 独占落盘，不覆盖目标（包括已存在的链接）；目标目录在整个操作期间保持打开。
+      plan.push({f,name,subdirs,targetDir})
+    }
+    const saved = []
+    const created = []
+    try {
+      for (const {f,name,subdirs,targetDir} of plan) {
+        this.boundary.mkdirParents(targetDir)
+        const parent = this.boundary.openDir(targetDir)
+        try {
+          const ext = path.extname(name)
+          let dest = path.join(parent.path, name)
+          for (let attempt = 0; ; attempt++) {
             try {
-              await fs.promises.link(f.path, dest)
+              // 独占落盘，不覆盖目标（包括已存在的链接）；目标目录在整个操作期间保持打开。
+              try {
+                await fs.promises.link(f.path, dest)
+              } catch (err) {
+                if (!['EXDEV', 'ENOTSUP', 'EPERM'].includes(err?.code)) throw err
+                await fs.promises.copyFile(f.path, dest, fs.constants.COPYFILE_EXCL)
+              }
+              created.push({abs:path.join(targetDir,path.basename(dest)),stat:fs.lstatSync(dest)})
+              await fs.promises.unlink(f.path)
+              break
             } catch (err) {
-              if (!['EXDEV', 'ENOTSUP', 'EPERM'].includes(err?.code)) throw err
-              await fs.promises.copyFile(f.path, dest, fs.constants.COPYFILE_EXCL)
+              if (err?.code !== 'EEXIST' || attempt >= 5) throw err
+              const renamed = `${path.basename(name, ext)}-${Date.now().toString(36)}-${attempt + 1}${ext}`
+              dest = path.join(parent.path, renamed)
             }
-            await fs.promises.unlink(f.path)
-            break
-          } catch (err) {
-            if (err?.code !== 'EEXIST' || attempt >= 5) throw err
-            const renamed = `${path.basename(name, ext)}-${Date.now().toString(36)}-${attempt + 1}${ext}`
-            dest = path.join(parent.path, renamed)
           }
+          saved.push([...subdirs, path.basename(dest)].join('/'))
+        } finally {
+          parent.close()
         }
-        saved.push([...subdirs, path.basename(dest)].join('/'))
-      } finally {
-        parent.close()
+    }
+    } catch (err) {
+      for (const {abs,stat} of created.reverse()) {
+        try { this.boundary.withParent(abs,target=>{const current=fs.lstatSync(target);if(current.dev===stat.dev&&current.ino===stat.ino)fs.unlinkSync(target)}) }
+        catch (rollback) { logger.error(`[Guoba] 上传回滚失败：${rollback.code || rollback.message}`) }
       }
+      throw err
     }
     return {ok: true, saved}
   }
@@ -240,7 +286,7 @@ export default class FileService extends Service {
 
   #walkOptions() {
     return {
-      readDir: abs => this.boundary.readDir(abs),
+      readDir: async abs => (await this.boundary.readDir(abs)).filter(e=>!isManaged(path.relative(this.root,path.join(abs,e.name)))),
       stat: abs => this.boundary.stat(abs),
     }
   }
@@ -267,7 +313,7 @@ export default class FileService extends Service {
   zipDir(rel = '') {
     const abs = this.#resolve(rel)
     this.boundary.openDir(abs).close()
-    const walkOptions = this.#walkOptions()
+    const walkOptions = {...this.#walkOptions(), strict:true}
     // 根目录没有 basename，用 Yunzai 兜底
     const base = abs === this.root ? 'Yunzai' : path.basename(abs)
     const entries = (async function* () {
@@ -277,6 +323,6 @@ export default class FileService extends Service {
         yield {...entry, name: `${base}/${entry.rel}`}
       }
     })()
-    return {name: `${base}.zip`, stream: createZipStream(entries, {openFile: file => this.boundary.openFile(file)})}
+    return {name: `${base}.zip`, stream: createZipStream(entries, {strict:true, openFile: file => this.boundary.openFile(file)})}
   }
 }
