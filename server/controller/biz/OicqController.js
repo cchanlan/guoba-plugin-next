@@ -2,6 +2,7 @@ import {autowired, Pager, Result} from '#guoba.framework'
 import {ApiController} from '#guoba.platform'
 import {groupAvatarUrl, userAvatarUrl} from '../../service/both/model/avatar.js'
 import {ensureContacts, listBots, listContacts} from '../../service/both/model/bots.js'
+import {groupInfo, friendInfo} from '../../service/both/model/contactInfo.js'
 
 /** QQ相关操作 */
 export class OicqController extends ApiController {
@@ -115,14 +116,16 @@ export class OicqController extends ApiController {
       }
     }
     // 根据group_id过滤
-    let groupId = group_id ? group_id.split(',').map(u => Number(u) || u) : null
+    let groupId = group_id ? String(group_id).split(',') : null
     if (groupId && groupId.length > 0) {
       pageNo = 1
       pageSize = groupId.length
-      filter = (item) => groupId.includes(item.group_id)
+      filter = (item) => groupId.includes(String(item.group_id))
     }
 
-    for (let [, item] of groupList) {
+    for (let [, raw] of groupList) {
+      const item = groupInfo(raw)
+      if (!item) continue
       // Bot.getGroupMap() 是把所有账号合起来的，按选中的账号再滤一道。
       // bot_id 是宿主按数字 Uin 塞进去的，前端传回来是字符串，所以两边都转成字符串比
       if (bot_id && String(item.bot_id) !== String(bot_id)) continue
@@ -167,14 +170,16 @@ export class OicqController extends ApiController {
       }
     }
     // 根据user_id过滤
-    let userId = user_id ? user_id.split(',').map(u => Number(u) || u) : null
+    let userId = user_id ? String(user_id).split(',') : null
     if (userId && userId.length > 0) {
       pageNo = 1
       pageSize = userId.length
-      filter = (item) => userId.includes(item.user_id)
+      filter = (item) => userId.includes(String(item.user_id))
     }
 
-    for (let [, item] of friendList) {
+    for (let [, raw] of friendList) {
+      const item = friendInfo(raw)
+      if (!item) continue
       // 同 queryGroupList：合并表按选中账号再滤一道
       if (bot_id && String(item.bot_id) !== String(bot_id)) continue
       if (filter(item)) {

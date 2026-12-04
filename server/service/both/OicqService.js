@@ -2,6 +2,7 @@ import {isMilky,milkyData} from './model/milky.js'
 import {GuobaError, Service} from '#guoba.framework';
 import {toPairsMap} from '#guoba.utils'
 import {ensureContacts, botOf} from './model/bots.js'
+import {contactId, groupInfo, friendInfo} from './model/contactInfo.js'
 
 /** 单次群发的目标数上限，再多就该用插件自己写定时任务了 */
 const MAX_TARGETS = 500
@@ -28,21 +29,21 @@ export class OicqService extends Service {
 
   /** 获取一个QQ用户信息 */
   async pickUser(userId) {
-    userId = Number(userId) || userId
+    userId = contactId(userId)
     const user = Bot.pickUser(userId)
     return {
       userId,
-      simpleInfo: user.info || await user.getInfo?.() || await user.getSimpleInfo?.(),
+      simpleInfo: friendInfo(user.info || await user.getInfo?.() || await user.getSimpleInfo?.()),
     }
   }
 
   /** 获取一个QQ群组信息 */
   async pickGroup(groupId) {
-    groupId = Number(groupId) || groupId
+    groupId = contactId(groupId)
     const group = Bot.pickGroup(groupId)
     return {
       groupId,
-      info: group.info || await group.getInfo?.(),
+      info: groupInfo(group.info || await group.getInfo?.()),
     }
   }
 
