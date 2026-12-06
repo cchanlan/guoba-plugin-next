@@ -19,8 +19,10 @@ interface CronParts {
   dayOfWeek: string
 }
 
-export function parseCron(expr: string): CronParts | null {
-  const segments = expr?.trim().split(/\s+/) ?? []
+export function parseCron(expr: unknown): CronParts | null {
+  // 配置中的多 cron 项可能是数组；解释器只解析单条字符串，其他类型安全地跳过。
+  const text = typeof expr === 'string' ? expr.trim() : ''
+  const segments = text ? text.split(/\s+/) : []
   if (segments.length === 5) {
     return {
       minute: segments[0],
@@ -75,7 +77,7 @@ function pad(n: number): string {
 /**
  * 生成中文描述，无法可靠解释时返回空串。
  */
-export function explainCron(expr: string): string {
+export function explainCron(expr: unknown): string {
   const parts = parseCron(expr)
   if (!parts) return ''
 

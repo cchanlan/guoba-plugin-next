@@ -76,19 +76,55 @@ export function userAvatarUrl(userId, botId, given) {
  * 在线账号（见 lib/bot.js 里 uin.toJSON 的随机 + 60 秒缓存），多账号时头像会和昵称
  * 来自不同的号，还会隔一会儿自己变一次。
  */
-export function botAvatarUrl(botId) {
+function botInstance(uin) {
+  try {
+    // 多账号框架放在 Bot.bots；Miao/ICQQ 单账号则全局 Bot 本身就是 Client。
+    return Bot?.bots?.[uin]
+      ?? Bot?.bots?.[Number(uin)]
+      ?? (Bot?.[uin]?.adapter ? Bot[uin] : null)
+      ?? (String(Bot?.uin) === uin ? Bot : null)
+  } catch {
+    return null
+  }
+}
+
+/** ICQQ 的头像 URL 在 self User 上，通过 pickUser(uin).getAvatarUrl() 取得。 */
+async function avatarFromMethod(target) {
+  try {
+    if (typeof target?.getAvatarUrl !== 'function') return ''
+    return pickGiven(await target.getAvatarUrl())
+  } catch {
+    return ''
+  }
+}
+
+export async function botAvatarUrl(botId) {
   const uin = String(botId ?? '').trim()
   if (!uin) return ''
-  const bot = Bot?.bots?.[uin] ?? Bot?.bots?.[Number(uin)]
+  const bot = botInstance(uin)
   let given = ''
   try {
-    // avatar 多半是 getter，账号信息还没就绪时个别实现会抛
+    // 多数 OneBot 实现把自身头像暴露为 getter。
     given = pickGiven(bot?.avatar)
   } catch {
     given = ''
   }
-  // info 没填好时会拼出 nk=undefined 这种能过 http 校验但取不到图的地址
   if (given && !/undefined|null/i.test(given)) return given
+
+  // ICQQ 的 Bot 是全局单账号 Client，而头像 getter 属于 pickUser() 返回的 self User；
+  // 先尝试 Client 自身，再取自己的 User，最后才用通用 QQ 头像地址兜底。
+  given = await avatarFromMethod(bot)
+  if (!given && typeof bot?.pickUser === 'function') {
+    try {
+      const self = bot.pickUser(/^\d+$/.test(uin) ? Number(uin) : uin)
+      given = await avatarFromMethod(self)
+    } catch {
+      given = ''
+    }
+  }
+  if (given && !/undefined|null/i.test(given)) return given
+
+  // info 没填好时会拼出 nk=undefined 这种能过 http 校验但取不到图的地址
   if (!NUMERIC_RE.test(uin)) return ''
   return `https://q1.qlogo.cn/g?b=qq&s=100&nk=${uin}`
 }

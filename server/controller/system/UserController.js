@@ -33,7 +33,7 @@ export class UserController extends ApiController {
 
       // 昵称还没就绪的适配器给的是空串，退到账号号码 —— 它同样指向机器人本体
       realName: main?.nickname || main?.uin || '',
-      avatar: botAvatarUrl(main?.uin),
+      avatar: await botAvatarUrl(main?.uin),
       desc: '',
       homePath: '/home',
       roles: [

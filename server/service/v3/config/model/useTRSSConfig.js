@@ -88,7 +88,6 @@ export const baseConfig = {
       bottomHelpMessage: '在指定的时间更新',
       component: 'EasyCron',
       componentProps: {
-        multiple: true,
         placeholder: '请输入或选择Cron表达式',
       },
     },
@@ -98,7 +97,6 @@ export const baseConfig = {
       bottomHelpMessage: '在指定的时间重启',
       component: 'EasyCron',
       componentProps: {
-        multiple: true,
         placeholder: '请输入或选择Cron表达式',
       },
     },
@@ -108,7 +106,6 @@ export const baseConfig = {
       bottomHelpMessage: '在指定的时间关机',
       component: 'EasyCron',
       componentProps: {
-        multiple: true,
         placeholder: '请输入或选择Cron表达式',
       },
     },
@@ -118,7 +115,6 @@ export const baseConfig = {
       bottomHelpMessage: '在指定的时间开机',
       component: 'EasyCron',
       componentProps: {
-        multiple: true,
         placeholder: '请输入或选择Cron表达式',
       },
     },
