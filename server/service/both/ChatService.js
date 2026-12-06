@@ -1,4 +1,5 @@
 import net from 'node:net'
+import {ResendCache, toResendSegments} from './model/chatResend.js'
 import {isMilky, milkyData, milkyHistory, milkyRaw, milkyForward, messageKey} from './model/milky.js'
 import fs from 'node:fs/promises'
 import {lookup as dnsLookup} from 'node:dns/promises'
@@ -428,6 +429,8 @@ export default class ChatService extends Service {
   #messages = []
   /** messageId -> 消息，去重用（NapCat 开了自身消息上报时，回显和事件会撞一次） */
   #index = new Map()
+  /** 包含历史记录的复读缓存；原始富文本段只留服务端。 */
+  #resends = new ResendCache()
   /** 下一条的序号，只增不减 */
   #seq = 1
   /**
@@ -946,6 +949,7 @@ export default class ChatService extends Service {
     const qqbot = isQQBot(bot)
     return {
       download: false,
+      sources: this.#resends.sources,
       botMarkdown,
       selfId: qqbot ? String(botId ?? '') : '',
       sep: bot?.adapter?.sep || ':',
@@ -996,6 +1000,7 @@ export default class ChatService extends Service {
     if (msg.messageId && this.#index.has(indexKey)) return this.#index.get(indexKey)
     // 补全 @ 段的昵称。放在入缓冲之前，存下来的就是补齐过的段
     if (remember) await this.#resolveNames(msg.segments, msg)
+    this.#resends.remember(msg)
     msg.seq = this.#seq++
     this.#messages.push(msg)
     if (msg.messageId) this.#index.set(indexKey, msg)
@@ -1522,7 +1527,10 @@ export default class ChatService extends Service {
     }
     // 各实现返回的顺序不一致，自己排一遍（旧 → 新）
     messages.sort((a, b) => (a.time - b.time) || String(a.messageSeq).localeCompare(String(b.messageSeq)))
-    for (const msg of messages) await this.#resolveNames(msg.segments, {botId, type, id})
+    for (const msg of messages) {
+      await this.#resolveNames(msg.segments, {botId, type, id})
+      this.#resends.remember(msg)
+    }
 
     return {
       supported: true,
@@ -1640,6 +1648,7 @@ export default class ChatService extends Service {
         pbRaw: '',
       }, {overwrite: false,botId,type,id})
     }
+    this.#resends.remember(message)
     return message
   }
 
@@ -2084,7 +2093,7 @@ export default class ChatService extends Service {
         role: '',
         title: '',
       },
-      segments: await normalizeMsg(msg, {assets: this.#assets}),
+      segments: await normalizeMsg(msg, {assets: this.#assets, sources: this.#resends.sources}),
     }, {remember: false})
 
     return {messageId, message: pushed, cursor: this.#seq - 1}
@@ -2126,45 +2135,19 @@ export default class ChatService extends Service {
     return !this.#toArray(msg).some((seg) => md.has(seg?.type))
   }
 
-  /**
-   * 复读：把缓冲里那条消息按段原样再发一遍。
-   *
-   * 不能只拿文本拼 —— 图片/表情只发文字占位就没意义了。这里按段类型重建：
-   * 图片优先用回显时存的字节（assetId），没有就用直链；表情直接带 id。
-   * reply / button / markdown / node 这类没法原样重发，跳过。
-   */
-  async resend({botId, type, id, messageId} = {}) {
-    if (!messageId) throw new GuobaError('缺少消息 id')
-    const msg = this.getBuffered(messageId,{botId,type,id})
-    if (!msg) throw new GuobaError('这条消息不在内存里，无法复读')
-    const segs = this.#toSendSegs(msg.segments)
-    if (!segs.length) throw new GuobaError('这条消息没有可复读的内容（图片资源可能已过期）')
-    return this.#sendMsg({botId, type, id, msg: segs})
-  }
-
-  /** 缓冲段转回可发送的 OneBot 段，能原样重发的才收 */
-  #toSendSegs(segments) {
-    const out = []
-    for (const seg of segments ?? []) {
-      if (seg.type === 'text' && seg.text) {
-        out.push({type: 'text', text: seg.text})
-      } else if (seg.type === 'at' && seg.qq) {
-        out.push({type: 'at', qq: String(seg.qq)})
-      } else if (seg.type === 'face' && seg.id != null) {
-        out.push({type: 'face', id: Number(seg.id)})
-      } else if (seg.type === 'image') {
-        // 优先用回显时留的字节（自己发的图），没有就退回直链（收到的图，rkey 可能已过期）
-        const asset = seg.assetId ? this.#assets.get(seg.assetId) : null
-        // 表情包复读还得是表情包：sub_type 给 OneBot、asface 给 ICQQ
-        const sticker = seg.subType === 1 ? {sub_type: 1, asface: true} : {}
-        if (asset?.buffer) out.push({type: 'image', file: asset.buffer, name: seg.name, ...sticker})
-        else if (seg.url) out.push({type: 'image', file: seg.url, ...sticker})
-      } else if ((seg.type === 'record' || seg.type === 'video' || seg.type === 'file') && seg.url) {
-        out.push({type: seg.type, file: seg.url, name: seg.name})
-      }
-      // reply / button / markdown / node 复读不了，跳过
+  /** +1 按原有消息段复读，历史记录与无平台 ID 的消息也走同一入口。 */
+  async resend({botId, type, id, messageId, resendId} = {}) {
+    const context = {botId, type, id, messageId, resendId}
+    const msg = this.#resends.get(context) || (!resendId && messageId ? this.getBuffered(messageId, context) : null)
+    if (!msg) throw new GuobaError('这条消息的复读缓存已过期，请重新加载消息后再试')
+    let segs
+    try {
+      segs = toResendSegments(msg.segments, {assets: this.#assets, sources: this.#resends.sources})
+    } catch (err) {
+      throw new GuobaError(err.message)
     }
-    return out
+    if (!segs.length) throw new GuobaError('这条消息没有可复读的内容')
+    return this.#sendMsg({botId, type, id, msg: segs})
   }
 
   /**

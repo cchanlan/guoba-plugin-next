@@ -141,8 +141,8 @@ export class ChatController extends ApiController {
 
   /** 复读：把内存里那条消息按段原样再发（图片取回字节、表情带 id） */
   async resend(req) {
-    const {botId, type, id, messageId} = req.body ?? {}
-    return Result.ok(await this.chatService.resend({botId, type, id, messageId}))
+    const {botId, type, id, messageId, resendId} = req.body ?? {}
+    return Result.ok(await this.chatService.resend({botId, type, id, messageId, resendId}))
   }
 
   /** 戳一戳，群里是 pokeMember、私聊是 poke */

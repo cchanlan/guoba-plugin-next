@@ -194,25 +194,31 @@ async function flatten(msg, out, depth, ctx) {
       out.push(await fileSeg(type, msg, ctx))
       return
     case 'node':
-      out.push(await nodeSeg(msg, depth, ctx))
+      out.push(keepSource(await nodeSeg(msg, depth, ctx), msg, ctx))
       return
     case 'forward':
       // 真实消息里的合并转发只给一个 id，内容在 QQ 服务端，点开时再单独去取
       out.push({type: 'forward', id: String(msg.id ?? msg.res_id ?? '')})
       return
     case 'button':
-      out.push(buttonSeg(msg, ctx))
+      out.push(keepSource(buttonSeg(msg, ctx), msg, ctx))
       return
     case 'markdown':
-      out.push(markdownSeg(msg, ctx))
+      out.push(keepSource(markdownSeg(msg, ctx), msg, ctx))
       return
     case 'raw':
       // 没法在网页上还原成原样，原始数据丢给前端折叠显示
-      out.push({type, raw: dump(msg)})
+      out.push(keepSource({type, raw: dump(msg)}, msg, ctx))
       return
     default:
-      out.push({type: type || 'unknown', raw: dump(msg)})
+      out.push(keepSource({type: type || 'unknown', raw: dump(msg)}, msg, ctx))
   }
+}
+
+/** 原始富文本只由消息记录的服务端缓存持有，避免用截断的展示 JSON 重发。 */
+function keepSource(seg, source, ctx) {
+  ctx.sources?.set(seg, source)
+  return seg
 }
 
 /**

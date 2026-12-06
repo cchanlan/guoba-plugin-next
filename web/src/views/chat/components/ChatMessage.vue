@@ -3,11 +3,11 @@
  * 消息流里的一条。
  *
  * bot 自己发的靠右，别人的靠左。消息头（头像 + 昵称 + 群头衔 + 时间）在气泡上方，
- * 操作收敛到右键菜单，跟参考图一致；悬浮时出现一个「更多」入口，点开是同一个菜单，
+ * 复读使用气泡旁常显的 +1 按钮；其他操作放在右键菜单，悬浮时出现「更多」入口，
  * 方便触屏和习惯左键的人。点头像弹出这个人的信息卡。
  *
  * 菜单按适配器分叉：QQ 官方机器人多出 rawMsg / rawEvent 两档原文、两种被动回复
- * （msg_id / event_id）和「复读(MD)」，其余适配器只有通用那几项。
+ * （msg_id / event_id），其余适配器只有通用那几项。
  */
 import { computed, inject, ref } from 'vue'
 import { message } from 'ant-design-vue'
@@ -24,7 +24,7 @@ const MAX_COPY_IMAGES = 9
 /** 群身份的显示名，认不出就原样显示 */
 const ROLE_TEXT: Record<string, string> = {owner: '群主', admin: '管理员', member: '群成员'}
 
-const props = defineProps<{ msg: ChatMsg; showDate: boolean }>()
+const props = defineProps<{ msg: ChatMsg; showDate: boolean; resending?: boolean }>()
 
 const emit = defineEmits<{
   /** 右键「引用回复」：QQ 上显示成一条引用，所有适配器都有 */
@@ -41,10 +41,8 @@ const emit = defineEmits<{
   raw: [msg: ChatMsg, tab: 'array' | 'raw']
   /** 右键「戳一戳」：对消息发送者 */
   poke: [msg: ChatMsg]
-  /** 右键「复读」：把这条按段原样再发一条（图片 / 表情都不会被降级成文字） */
+  /** 气泡旁的 +1：按消息原有类型复读 */
   resend: [msg: ChatMsg]
-  /** 右键「复读(MD)」：把这条的正文当 markdown 再发一遍 */
-  resendMd: [msg: ChatMsg]
   /** 右键「收藏表情」：把这条消息里的表情收进自定义表情 */
   collectEmoji: [msg: ChatMsg]
 }>()
@@ -57,7 +55,7 @@ const botAppId = inject<((uin?: string) => string) | null>('chatBotAppId', null)
 
 /**
  * 这条消息所在账号是不是 QQ 官方机器人。右键菜单与信息卡都按它分叉 ——
- * rawMsg / rawEvent、两种被动回复、复读(MD) 都是 QQBot 专有的。
+ * rawMsg / rawEvent、两种被动回复都是 QQBot 专有的。
  */
 const isQQBot = computed(() => (botAdapter?.(props.msg.botId) ?? '') === 'QQBot')
 
@@ -265,8 +263,6 @@ function onMenuClick({ key }: { key: string }) {
   else if (key === 'rawMsg') emit('raw', props.msg, 'array')
   else if (key === 'rawEvent') emit('raw', props.msg, 'raw')
   else if (key === 'poke') emit('poke', props.msg)
-  else if (key === 'resend') emit('resend', props.msg)
-  else if (key === 'resendMd') emit('resendMd', props.msg)
   else if (key === 'collectEmoji') emit('collectEmoji', props.msg)
 }
 
@@ -387,13 +383,25 @@ async function copyMessage() {
             <span v-if="msg.recalled" class="g-cmsg-tag">已撤回</span>
           </div>
 
-          <div class="g-cmsg-bubble">
-            <MsgSegment
-              v-for="(seg, i) in msg.segments"
-              :key="i"
-              :seg="seg"
-              @forward="emit('forward', { msg, seg: $event })"
-            />
+          <div class="g-cmsg-content">
+            <div class="g-cmsg-bubble">
+              <MsgSegment
+                v-for="(seg, i) in msg.segments"
+                :key="i"
+                :seg="seg"
+                @forward="emit('forward', { msg, seg: $event })"
+              />
+            </div>
+            <button
+              class="g-cmsg-resend"
+              type="button"
+              title="复读这条消息"
+              aria-label="复读这条消息"
+              :aria-busy="resending || undefined"
+              :disabled="resending"
+              @click.stop="emit('resend', msg)"
+              @contextmenu.stop
+            >+1</button>
           </div>
         </div>
 
@@ -430,14 +438,6 @@ async function copyMessage() {
           <a-menu-item v-else key="raw">
             <GIcon icon="ant-design:code-outlined" :size="13" />
             查看消息
-          </a-menu-item>
-          <a-menu-item key="resend">
-            <GIcon icon="ant-design:reload-outlined" :size="13" />
-            {{ isQQBot ? '复读' : '普通复读' }}
-          </a-menu-item>
-          <a-menu-item v-if="isQQBot" key="resendMd">
-            <GIcon icon="ant-design:edit-outlined" :size="13" />
-            复读(MD)
           </a-menu-item>
           <!-- 官bot 没有戳一戳这个接口，留着入口但置灰，比点了必失败强 -->
           <a-menu-item key="poke" :disabled="isQQBot">
@@ -649,7 +649,61 @@ async function copyMessage() {
   color: var(--g-danger);
 }
 
+.g-cmsg-content {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.g-cmsg.is-self .g-cmsg-content {
+  flex-direction: row-reverse;
+}
+
+.g-cmsg-resend {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--g-bg-card);
+  color: var(--g-text-sub);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.g-cmsg-resend:hover,
+.g-cmsg-resend:focus-visible {
+  background: var(--g-brand-soft);
+  color: var(--g-brand);
+}
+
+.g-cmsg-resend:focus-visible {
+  outline: 2px solid var(--g-brand);
+  outline-offset: 2px;
+}
+
+.g-cmsg-resend:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+@media (pointer: coarse) {
+  .g-cmsg-resend {
+    width: 36px;
+    height: 36px;
+  }
+}
+
 .g-cmsg-bubble {
+  min-width: 0;
   display: inline-block;
   max-width: 100%;
   padding: 8px 12px;

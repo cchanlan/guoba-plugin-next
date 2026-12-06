@@ -199,22 +199,6 @@ function mdToText(content: string) {
     .replace(/[`*_~]+/g, '')
 }
 
-/**
- * 把一条消息的正文取成 markdown。
- */
-function markdownOf(segments: MsgSeg[]) {
-  let out = ''
-  for (const seg of segments) {
-    if (seg.type === 'text') out += seg.text ?? ''
-    else if (seg.type === 'markdown') out += seg.content ?? ''
-    else if (seg.type === 'at') out += `@${seg.name || seg.qq}`
-    else if (seg.type === 'reply') continue
-    else if (seg.type === 'image') out += seg.url ? `![图片](${seg.url})` : (SEG_TEXT.image ?? '')
-    else out += SEG_TEXT[seg.type] ?? ''
-  }
-  return out.trim()
-}
-
 /* ---------------- 段渲染要用的注入 ---------------- */
 
 /**
@@ -765,63 +749,24 @@ async function onPoke(msg: ChatMsg) {
   }
 }
 
-/** 右键「复读」：按段原样再发一条（图片取回字节、表情带 id），不是只发文字 */
+/** +1 复读：发送期间锁住本条按钮，其他消息仍可复读。 */
+const resending = ref(new Set<ChatMsg>())
 async function onResend(msg: ChatMsg) {
-  const session = current.value
-  if (!session) return
-  if (!msg.messageId) {
-    message.warning('这条消息没有 id，没法复读')
-    return
-  }
-  sending.value = true
+  if (resending.value.has(msg)) return
+  resending.value.add(msg)
+  const session = { botId: msg.botId, type: msg.type, id: msg.id }
   try {
-    const data = await apiChatResend({
-      botId: session.botId,
-      type: session.type,
-      id: session.id,
-      messageId: msg.messageId,
-    })
-    // 后端也把这条塞进了缓冲，轮询会再送一次，靠 messageId 去重
-    if (data.message) {
-      const add = dedupe([data.message])
-      messages.value.push(...add)
-    }
-    follow.value = true
-    await scrollToEnd()
-  } catch {
-    // 复读失败（比如图片资源已过期）由请求层弹出
-  } finally {
-    sending.value = false
-  }
-}
-
-/**
- * 右键「复读(MD)」：把这条的正文当 markdown 再发一遍。
- */
-async function onResendMd(msg: ChatMsg) {
-  const session = current.value
-  if (!session) return
-  const md = markdownOf(msg.segments)
-  if (!md) {
-    message.warning('这条消息没有可复读的正文')
-    return
-  }
-  sending.value = true
-  try {
-    const fd = new FormData()
-    fd.set('botId', session.botId)
-    fd.set('type', session.type)
-    fd.set('id', session.id)
-    fd.set('text', md)
-    fd.set('kind', 'markdown')
-    const data = await apiChatSend(fd)
-    // 后端也把这条塞进了缓冲，轮询会再送一次，靠 messageId 去重
+    const data = await apiChatResend({ ...session, messageId: msg.messageId, resendId: msg.resendId })
+    // 等待发送时可能切换了会话，回显只能补到原会话。
+    const active = current.value
+    if (active?.botId !== session.botId || active.type !== session.type || active.id !== session.id) return
     if (data.message) messages.value.push(...dedupe([data.message]))
     follow.value = true
     await scrollToEnd()
   } catch {
+    // 平台不支持或资源失效的具体原因由请求层显示。
   } finally {
-    sending.value = false
+    resending.value.delete(msg)
   }
 }
 
@@ -1052,6 +997,7 @@ const dateFlags = computed(() => {
                 :key="msg.messageId || `${msg.seq}-${i}`"
                 :msg="msg"
                 :show-date="dateFlags[i]"
+                :resending="resending.has(msg)"
                 @reply="onReply"
                 @reply-msg-id="onReplyByMsgId"
                 @reply-event-id="onReplyByEventId"
@@ -1061,7 +1007,6 @@ const dateFlags = computed(() => {
                 @raw="onRaw"
                 @poke="onPoke"
                 @resend="onResend"
-                @resend-md="onResendMd"
                 @collect-emoji="onCollectEmoji"
               />
             </div>

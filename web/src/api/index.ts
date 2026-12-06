@@ -1096,6 +1096,8 @@ export interface ChatSession extends ChatActiveItem {
 }
 
 export interface ChatMsg {
+  /** 服务端生成的复读定位符，兼容没有平台消息 ID 的记录。 */
+  resendId?: string
   /** 实时缓冲里的序号，历史消息没有 */
   seq?: number
   key: string
@@ -1444,6 +1446,7 @@ export const apiChatResend = (body: {
   type: ChatType
   id: string
   messageId: string
+  resendId?: string
 }) => post<{ messageId: string; message: ChatMsg | null; cursor: number }>('/chat/resend', body)
 
 /** 展开合并转发，内容在 QQ 服务端 */
