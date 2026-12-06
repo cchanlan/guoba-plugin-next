@@ -210,14 +210,16 @@ export default class IPluginService extends Service {
     let files = fs.readdirSync(pluginsPath)
     let plugins = []
     for (let name of files) {
-      if (this.exclude && this.exclude.includes(name)) {
+      let filePath = path.join(pluginsPath, name)
+      // 内置目录只有在没有独立仓库时才隐藏；.git 也可能是 worktree/submodule 指针文件。
+      const hasGit = fs.existsSync(path.join(filePath, '.git'))
+      if (this.exclude && this.exclude.includes(name) && !hasGit) {
         continue
       }
-      let filePath = path.join(pluginsPath, name)
       let stat = fs.statSync(filePath)
       if (stat.isDirectory()) {
         let jsPath = path.join(filePath, 'index.js')
-        if (fs.existsSync(jsPath) || fs.existsSync(path.join(filePath, '.git/'))) {
+        if (fs.existsSync(jsPath) || hasGit) {
           let plugin = {
             name: name.toLowerCase(),
           }

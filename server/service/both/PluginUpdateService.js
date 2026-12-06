@@ -34,7 +34,7 @@ import {installPluginDeps, PLUGIN_NAME_RE} from '../../utils/pluginDeps.js'
  * `plugins/` 下不是插件的目录。
  *
  * 前四个是 Miao-Yunzai 自带的功能目录，后两个是 TRSS-Yunzai 的适配器与可执行文件目录
- * —— 实测环境里它们都会被列出来，而它们既不是 git 仓库也没有更新的概念。
+ * 普通内置目录不单独更新；如果用户将它们改成了独立 git 仓库，就必须列出并支持更新。
  */
 const BUILTIN = new Set(['example', 'genshin', 'other', 'system', 'adapter', 'bin'])
 
@@ -105,7 +105,8 @@ export class PluginUpdateService extends Service {
     let names = []
     try {
       names = fs.readdirSync(this.pluginsPath, {withFileTypes: true})
-        .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !BUILTIN.has(d.name))
+        .filter((d) => d.isDirectory() && !d.name.startsWith('.') &&
+          (!BUILTIN.has(d.name) || isGitRepo(path.join(this.pluginsPath, d.name))))
         .map((d) => d.name)
     } catch (err) {
       throw new GuobaError(`读不到 plugins 目录：${err.message}`)
