@@ -6,7 +6,8 @@ const NAME_RE = /^[\w.-]+$/
 function validPath(value, {dot = false} = {}) {
   if (typeof value !== 'string' || !value || value.length > 8192 || /[\x00-\x1f\\]/u.test(value) || value.startsWith('/') || /^[a-zA-Z]:/.test(value)) return false
   if (value === '.') return dot
-  return value.replace(/\/$/, '').split('/').every(p => p && p !== '.' && p !== '..' && !p.includes(':'))
+  // POSIX allows colons in ordinary filename components; drive prefixes above stay blocked.
+  return value.replace(/\/$/, '').split('/').every(p => p && p !== '.' && p !== '..')
 }
 function validateManifest(manifest, archiveEntries) {
   if (!Number.isSafeInteger(manifest.version) || manifest.version < 1) throw new Error('备份清单版本不合法')
