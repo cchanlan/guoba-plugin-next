@@ -66,8 +66,6 @@ const exclude = [
   new RegExp('^/api/login/code/(request|check)$'),
   // 冻结状态查询：面板冻结时前端要靠它显示冻结页（AccessFreezeInterceptor 会放行）
   new RegExp('^/api/frozen/status$'),
-  // 只认本机回环调用（HelperService 有 isLoopbackAddress 兜底）
-  new RegExp('^/api/helper/release_port$'),
 ]
 
 /**

@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import {managedPath} from '../../../../utils/managedPath.js'
 import {pathToFileURL} from 'url'
 import lodash from 'lodash'
 import moment from 'moment'
@@ -449,7 +450,7 @@ export default class MiaoPluginService extends IMiaoPluginService {
     }
     let id = new Date().getTime().toString()
     backupList.push({id, remark, time: moment().format('YYYY-MM-DD HH:mm:ss'), version: 2})
-    let backupDir = path.join(backupPath, id)
+    let backupDir = managedPath(backupPath, id)
     fs.mkdirSync(backupDir)
     fs.cpSync(iconPath, path.join(backupDir, path.basename(iconPath)))
     fs.cpSync(helpCfgPath, path.join(backupDir, path.basename(helpCfgPath)))
@@ -467,7 +468,7 @@ export default class MiaoPluginService extends IMiaoPluginService {
       await this.convertBackup(item)
     }
     let {helpCfgPath, iconPath} = this.miaoPath
-    let backupDir = path.join(backupCfg.backupPath, id)
+    let backupDir = managedPath(backupCfg.backupPath, id)
     fs.cpSync(path.join(backupDir, path.basename(iconPath)), iconPath)
     fs.cpSync(path.join(backupDir, path.basename(helpCfgPath)), helpCfgPath)
     return true
@@ -476,7 +477,7 @@ export default class MiaoPluginService extends IMiaoPluginService {
   async convertBackup(backItem) {
     let {themePath} = this.miaoPath
     let {backupPath, save} = this.getBackupCfg()
-    let backupDir = path.join(backupPath, backItem.id)
+    let backupDir = managedPath(backupPath, backItem.id)
     // 将配置文件转为新格式
     let oldCfgPath = path.join(backupDir, 'help-cfg.js')
     if (!fs.existsSync(oldCfgPath)) {
@@ -509,14 +510,14 @@ export default class MiaoPluginService extends IMiaoPluginService {
     // 将背景图片转为皮肤
     if (fs.existsSync(mainImgPath)) {
       let themeName = backItem.remark
-      let themeDir = path.join(themePath, themeName)
+      let themeDir = managedPath(themePath, themeName)
       let count = 0
       while (fs.existsSync(themeDir)) {
         if (count++ > 10) {
           throw new GuobaError('转换失败，皮肤名称重复')
         }
         themeName += '_' + lodash.random(100, 999)
-        themeDir = path.join(themePath, themeName)
+        themeDir = managedPath(themePath, themeName)
       }
       fs.mkdirSync(themeDir)
       moveFile(mainImgPath, path.join(themeDir, 'main.png'))
@@ -537,7 +538,7 @@ export default class MiaoPluginService extends IMiaoPluginService {
 
   deleteBackup(id) {
     let {backupPath, backupList, save} = this.getBackupCfg()
-    let backupDir = path.join(backupPath, id)
+    let backupDir = managedPath(backupPath, id)
     fs.rmSync(backupDir, {recursive: true})
     lodash.remove(backupList, {id})
     save()

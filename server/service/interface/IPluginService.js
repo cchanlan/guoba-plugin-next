@@ -1,6 +1,7 @@
 import os from 'os'
 import fs from 'fs'
 import path from 'path'
+import {managedPath} from '../../utils/managedPath.js'
 import lodash from 'lodash'
 import fetch from 'node-fetch'
 import {exec, spawn} from 'child_process'
@@ -339,7 +340,7 @@ export default class IPluginService extends Service {
   async installPlugin(link, autoRestart, autoNpmInstall) {
     await this.initBotMethods();
     const name = link.split('/').pop().replace(/\.git$/, '');
-    const pluginPath = `plugins/${name}`;
+    const pluginPath = managedPath('plugins', name);
 
     if (await Bot.fsStat(pluginPath)) {
       return {status: 'error', message: `插件 ${name} 已安装`};
@@ -392,7 +393,7 @@ export default class IPluginService extends Service {
 
   async uninstallPlugin(name, autoRestart = true) {
     await this.initBotMethods();
-    const pluginPath = `plugins/${name}`;
+    const pluginPath = managedPath('plugins', name);
     if (await Bot.fsStat(pluginPath)) {
       let result = await Bot.rm(pluginPath)
       if (!result) {
