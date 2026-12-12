@@ -3,6 +3,7 @@ import path from 'node:path'
 import os from 'node:os'
 import {createHash} from 'node:crypto'
 import {runGit,fetchRepo} from './gitRepo.js'
+import {compareUpdateFiles} from './pluginUpdateDiff.js'
 import GuobaError from '../../framework/src/components/GuobaError.js'
 
 const MAX_OUTPUT=16*1024*1024, MAX_FILES=10000, MAX_HASH_BYTES=512*1024*1024
@@ -201,7 +202,8 @@ export async function previewUpdateDiff(dir,expected,file){
  }
  const local=await read(['diff','--no-ext-diff','--no-textconv','--no-renames',expected.before,'--',file])
  const remote=await read(['diff','--no-ext-diff','--no-textconv','--no-renames',expected.before,expected.target,'--',file])
+ const comparison=await compareUpdateFiles(dir,expected.target,file,fileState(dir,file))
  const after=await snapshotUpdateRepo(dir)
  if(after.signature!==expected.signature)throw new GuobaError('读取差异期间文件发生变化，请重新预览')
- return {path:file,local,remote}
+ return {path:file,local,remote,comparison}
 }

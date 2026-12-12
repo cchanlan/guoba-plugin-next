@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,ref,watch,onBeforeUnmount} from 'vue'
+import UpdateFileDiff from './UpdateFileDiff.vue'
 import {apiPluginUpdatePreviewDiff,type PluginUpdatePreview,type PluginUpdateDiff,type PluginUpdatePreviewFile} from '@/api/pluginUpdatePreview'
 const props=defineProps<{preview:PluginUpdatePreview}>()
 const emit=defineEmits<{invalid:[]}>()
@@ -44,7 +45,7 @@ onBeforeUnmount(()=>{seq++;controller?.abort()})
   </template>
   <p class="g-update-preview-note">预览有效 10 分钟；确认后只使用这次预览的选择和模式。执行前及每个插件拉取后会再次核验，文件或上游变化就停止该项，要求重新预览。二进制文件仅展示变更信息，不强行展示文本。</p>
   <a-drawer :open="detailOpen" title="插件更新差异（只读）" width="min(100vw, 1000px)" @close="closeDiff">
-   <a-spin :spinning="detailLoading"><template v-if="detail"><p class="g-update-diff-path">{{detail.path}}</p><div class="g-update-diff-grid"><section><h4>本地改动 · 相对当前提交</h4><pre>{{detail.local.text}}</pre></section><section><h4>上游改动 · 相对当前提交</h4><pre>{{detail.remote.text}}</pre></section></div></template></a-spin>
+   <a-spin :spinning="detailLoading"><template v-if="detail"><p class="g-update-diff-path">{{detail.path}}</p><UpdateFileDiff :comparison="detail.comparison" /></template></a-spin>
   </a-drawer>
  </div>
 </template>
