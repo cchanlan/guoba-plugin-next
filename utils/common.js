@@ -200,7 +200,7 @@ export async function sendToMasterUser(messages, userId) {
  * @param msg 消息内容
  * @return {Promise<number>} 发送成功的主人数量
  */
-export async function sendToBotMaster(botId, msg) {
+export async function sendToBotMaster(botId, msg, options = {}) {
   const masters = await getMasterList()
   // connect 事件里的 self_id 是数字，cfg.master 的键是字符串，统一转字符串再比
   const target = String(botId)
@@ -230,7 +230,7 @@ export async function sendToBotMaster(botId, msg) {
   }
   let success = 0
   for (const master of sendTo) {
-    if (await replyPrivate(master, msg)) {
+    if (await replyPrivate(master, msg, options)) {
       success++
     }
   }
@@ -278,7 +278,10 @@ async function replyPrivate({botId, userId}, msg, options = {}) {
       options.onOutcome?.(outcome)
       return outcome.ok
     }
-    return isSendSuccess(await sendWithTimeout(payload => friend.sendMsg(payload), msg))
+    return isSendSuccess(await sendWithTimeout(payload => {
+      if (options.beforeSend?.() === false) return false
+      return friend.sendMsg(payload)
+    }, msg))
   } catch (err) {
     logger.mark(`[Guoba] 给主人(${userId})发消息失败：${sliceLogText(formatLogDisplay(err?.message || err), 500)}`)
     return false

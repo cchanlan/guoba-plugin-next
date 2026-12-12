@@ -30,6 +30,12 @@ const GUIDE_MESSAGE = [
   '面板的“网页截图”里可以开启：群里发个网址就自动截图预览（默认关闭）',
 ].join('\n')
 
+function isQQBotAdapter(botId) {
+  const bot = Bot.bots?.[botId] ?? Bot?.[botId]
+  const tag = String(bot?.adapter?.id ?? bot?.adapter?.name ?? '').toLowerCase()
+  return tag.includes('qqbot')
+}
+
 export class GuobaHelp extends plugin {
 
   constructor(e) {
@@ -129,17 +135,35 @@ export class GuobaHelp extends plugin {
   }
 
   async sendGuide(botId) {
+    const qqbot = isQQBotAdapter(botId)
+    let qqbotAttemptStarted = false
     for (let attempt = 1; attempt <= GUIDE_RETRY_TIMES; attempt++) {
       // 每次发送前都确认：等待期间可能已经在面板里关掉了引导
       if (!cfg.get('base.guide')) {
         return
       }
-      const success = await sendToBotMaster(botId, GUIDE_MESSAGE)
+      const sendOptions = qqbot ? {
+        beforeSend: () => {
+          // QQBot 可能已接收消息但没有返回成功确认。先持久化一次性标记，避免重试刷屏。
+          if (!qqbotAttemptStarted) {
+            if (!cfg.get('base.guide')) return false
+            cfg.set('base.guide', false)
+            qqbotAttemptStarted = true
+          }
+          return true
+        },
+      } : undefined
+      const success = await sendToBotMaster(botId, GUIDE_MESSAGE, sendOptions)
       if (success > 0) {
         cfg.set('base.guide', false)
         return
       }
-      // 首次失败多半是协议端好友缓存没热 / c2c 会话没建，等一会儿会话就绪了再试
+      if (qqbot && qqbotAttemptStarted) {
+        logger.warn('[Guoba] QQBot 首次安装引导发送结果未确认，已停止自动重发；如未收到可发送 #锅巴帮助查看')
+        return
+      }
+      // 其他协议首次失败多半是好友缓存没热 / c2c 会话没建，等一会儿再试
+      if (!cfg.get('base.guide')) return
       if (attempt < GUIDE_RETRY_TIMES) {
         logger.mark(`[Guoba] 首次安装引导发送失败，${GUIDE_RETRY_DELAY / 1000}秒后重试（${attempt}/${GUIDE_RETRY_TIMES - 1}）`)
         await new Promise(resolve => setTimeout(resolve, GUIDE_RETRY_DELAY))
