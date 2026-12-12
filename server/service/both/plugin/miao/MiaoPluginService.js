@@ -504,7 +504,8 @@ export default class MiaoPluginService extends IMiaoPluginService {
     let mainImgPath = path.join(backupDir, 'main-01.png')
     // 将背景图片转为皮肤
     if (fs.existsSync(mainImgPath)) {
-      let themeName = backItem.remark
+      // V1 备注是自由文本，可能包含时间、路径分隔符等不能用于目录名的字符。
+      let themeName = `backup-${backItem.id}`
       let themeDir = managedPath(themePath, themeName)
       let count = 0
       while (fs.existsSync(themeDir)) {
