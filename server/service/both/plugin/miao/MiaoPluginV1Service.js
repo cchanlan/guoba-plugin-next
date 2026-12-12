@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import {managedPath} from '../../../../utils/managedPath.js'
 import lodash from 'lodash'
 import moment from 'moment'
 import {_paths} from '#guoba.platform'
@@ -100,7 +101,7 @@ export default class MiaoPluginV1Service extends IMiaoPluginService {
     let {getCfgPath, cfgPath, mainImgPath, iconPath} = this.miaoPath
     let id = new Date().getTime().toString()
     backupList.push({id, remark, isInit, time: moment().format('YYYY-MM-DD HH:mm:ss')})
-    let backupDir = path.join(backupPath, id)
+    let backupDir = managedPath(backupPath, id)
     fs.mkdirSync(backupDir)
     fs.cpSync(getCfgPath(), `${backupDir}/${path.basename(cfgPath)}`)
     fs.cpSync(mainImgPath, `${backupDir}/${path.basename(mainImgPath)}`)
@@ -111,7 +112,7 @@ export default class MiaoPluginV1Service extends IMiaoPluginService {
   restoreBackup(id) {
     let {backupPath} = this.getBackupCfg()
     let {cfgPath, mainImgPath, iconPath} = this.miaoPath
-    let backupDir = path.join(backupPath, id)
+    let backupDir = managedPath(backupPath, id)
     fs.cpSync(`${backupDir}/${path.basename(cfgPath)}`, cfgPath)
     fs.cpSync(`${backupDir}/${path.basename(mainImgPath)}`, mainImgPath)
     fs.cpSync(`${backupDir}/${path.basename(iconPath)}`, iconPath)
@@ -120,7 +121,7 @@ export default class MiaoPluginV1Service extends IMiaoPluginService {
 
   deleteBackup(id) {
     let {backupPath, backupList, save} = this.getBackupCfg()
-    let backupDir = path.join(backupPath, id)
+    let backupDir = managedPath(backupPath, id)
     fs.rmSync(backupDir, {recursive: true})
     lodash.remove(backupList, {id})
     save()

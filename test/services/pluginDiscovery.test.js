@@ -14,7 +14,7 @@ const dependencies = {
   '../../utils/pluginUtils.js': mock('export const getPluginIconPath = () => null, parseShowInMenu = () => false'),
 }
 const source = fs.readFileSync(sourceUrl, 'utf8').replace(/from (['"])([^'"]+)\1/g, (_, quote, specifier) =>
-  'from ' + JSON.stringify(dependencies[specifier] || import.meta.resolve(specifier)))
+  'from ' + JSON.stringify(dependencies[specifier] || (specifier.startsWith('.') ? new URL(specifier, sourceUrl).href : import.meta.resolve(specifier))))
 const {default: IPluginService} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 
 test('本地插件扫描按独立仓库显示，不要求锅巴配置接口，兼容 .git 指针文件', async t => {
