@@ -43,19 +43,25 @@ export function isSendSuccess(result) {
   if (typeof result === 'string') return result.length > 0
   if (!result || typeof result !== 'object' || Buffer.isBuffer(result)) return false
   if (Array.isArray(result)) return result.length > 0 && result.every(isSendSuccess)
-  if (result.ok === false || result.success === false || result.error || /^(?:failed|error)$/i.test(result.status || '')) return false
-  if (result.retcode != null && Number(result.retcode) !== 0) return false
-  if (result.code != null && ![0, 200].includes(Number(result.code))) return false
+  if (explicitlyRejected(result)) return false
   if (result.ok === true || result.success === true || /^(?:ok|success)$/i.test(result.status || '')) return true
   if (result.retcode != null || result.code != null) return true
-  if ([result.message_id, result.msg_id, result.id, result.seq].some(id => id != null && id !== '')) return true
+  if ([result.message_id, result.msg_id, result.id, result.seq].some(hasMessageId)) return true
   return result.data ? isSendSuccess(result.data) : false
+}
+
+// QQBot 的 message_id 和 error 都是数组。空错误列表不代表失败，空 ID 列表也不代表成功。
+function hasMessageId(id) {
+  if (Array.isArray(id)) return id.some(hasMessageId)
+  if (typeof id === 'string') return id.trim() !== ''
+  return Number.isFinite(id) || typeof id === 'bigint'
 }
 
 function explicitlyRejected(result) {
   if (result === false || result === null) return true
   if (!result || typeof result !== 'object') return false
-  return result.ok === false || result.success === false || Boolean(result.error)
+  const hasError = Array.isArray(result.error) ? result.error.some(Boolean) : Boolean(result.error)
+  return result.ok === false || result.success === false || hasError
     || /^(?:failed|error)$/i.test(result.status || '')
     || (result.retcode != null && Number(result.retcode) !== 0)
     || (result.code != null && ![0, 200].includes(Number(result.code)))

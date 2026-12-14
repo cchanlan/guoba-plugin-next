@@ -7,7 +7,7 @@ import lodash from 'lodash'
 import fetch from 'node-fetch'
 import {cfg, Constant} from "#guoba.platform"
 import {isV3, isV4, isTRSS} from '#guoba.adapter'
-import {isFakeAccount} from './account.js'
+import {isFakeAccount, isQQBot} from './account.js'
 import {isSendSuccess, sendLogMessage, sendWithTimeout} from './logMessage.js'
 import {formatLogDisplay, sliceLogText} from './logText.js'
 
@@ -120,16 +120,15 @@ export async function sendToMaster(msg, all = true, idx = 0) {
  * 只给一个主人发一组消息，不广播。
  *
  * 登录验证码这类消息只该被触发者本人看到，发给所有主人等于把验证码摊给全群管理员。
- * 优先发给 target（最近在聊天里请求登录的账号）；它发不出去（离线、没加好友）时，
- * 才按顺序退到第一个能发出去的真实主人。收件人一旦确定，整组消息都发给他，
- * 免得只收到半截。
+ * 优先发给 target（最近在聊天里请求登录的账号），不可用时按顺序选真实主人。
+ * 敏感消息一旦尝试投递就不再换人。
  *
  * @param messages 消息列表，逐条发送（方便手机端长按复制）
  * @param target 指定的主人身份 {botId, userId}，可为空
- * @return {Promise<number>} 成功发出的消息条数，一条都没发出去返回 0
+ * @param options {{sensitive?: boolean, combineQQBot?: boolean}} 私聊发送选项
+ * @return {Promise<number>} 完整发送的消息条数，未确认返回 0
  */
-export async function sendToOneMaster(messages, target = null) {
-  const list = Array.isArray(messages) ? messages : [messages]
+export async function sendToOneMaster(messages, target = null, options = {}) {
   const candidates = []
   if (target?.userId) {
     candidates.push({botId: target.botId ?? null, userId: target.userId})
@@ -143,20 +142,7 @@ export async function sendToOneMaster(messages, target = null) {
     logger.warn('[Guoba] 未配置主人账号，无法发送私聊消息')
     return 0
   }
-  for (const receiver of candidates) {
-    let sent = 0
-    for (const msg of list) {
-      if (!await replyPrivate(receiver, msg)) break
-      sent++
-    }
-    if (sent === list.length) {
-      return sent
-    }
-    if (sent > 0) {
-      logger.mark(`[Guoba] 给主人(${receiver.userId})发消息中断，改用其他主人重发`)
-    }
-  }
-  return 0
+  return sendPrivateBatch(candidates, messages, options)
 }
 
 /**
@@ -167,10 +153,10 @@ export async function sendToOneMaster(messages, target = null) {
  *
  * @param messages 消息内容（字符串或数组）
  * @param userId 目标主人的账号标识（与 cfg.master / masterQQ 里的一致）
- * @return {Promise<number>} 成功发送的消息条数
+ * @param options {{sensitive?: boolean, combineQQBot?: boolean}} 私聊发送选项
+ * @return {Promise<number>} 完整发送的消息条数，未确认返回 0
  */
-export async function sendToMasterUser(messages, userId) {
-  const list = Array.isArray(messages) ? messages : [messages]
+export async function sendToMasterUser(messages, userId, options = {}) {
   const target = String(userId ?? '').trim()
   if (!target) return 0
   const candidates = (await getRealMasterList()).filter(i => String(i.userId) === target)
@@ -178,15 +164,22 @@ export async function sendToMasterUser(messages, userId) {
     logger.warn(`[Guoba] 指定主人(${target})不在主人列表中，跳过发送`)
     return 0
   }
+  const sent = await sendPrivateBatch(candidates, messages, options)
+  if (!sent) logger.warn(`[Guoba] 给指定主人(${target})发送失败，未改发其他主人`)
+  return sent
+}
+
+/** 只有离线等尚未向协议端投递的情况，敏感消息才允许尝试下一候选账号。 */
+async function sendPrivateBatch(candidates, messages, options) {
+  const list = Array.isArray(messages) ? messages : [messages]
   for (const receiver of candidates) {
-    let sent = 0
-    for (const msg of list) {
-      if (!await replyPrivate(receiver, msg)) break
-      sent++
-    }
-    if (sent === list.length) return sent
+    let started = false
+    const sent = await sendPrivateMessages(receiver, list, {
+      ...options,
+      beforeSend() { started = true },
+    })
+    if (sent || (started && options.sensitive)) return sent
   }
-  logger.warn(`[Guoba] 给指定主人(${target})发送失败，未改发其他主人`)
   return 0
 }
 
@@ -253,38 +246,45 @@ export async function sendToMasterList(msg, options = {}) {
   return sent
 }
 
-/**
- * 发送私聊消息
- * @param master {{botId: ?string, userId: string|number}} 目标主人
- * @param msg 消息
- * @return {Promise<boolean>} 是否发送成功
- */
-async function replyPrivate({botId, userId}, msg, options = {}) {
+// 单条消息本身可以是消息段数组，不能当作多条消息拆开。
+async function replyPrivate(master, msg, options) {
+  return (await sendPrivateMessages(master, [msg], options)) > 0
+}
+
+/** 同一批消息只选一次好友，按实际投递的账号决定是否合并。 */
+async function sendPrivateMessages({botId, userId}, messages, options = {}) {
   // 数字 QQ 转 number（部分适配器只认 number），官bot 的 `appid:openid` 保持字符串
   userId = Number(userId) || userId
   try {
-    let bot = botId != null ? Bot.bots?.[botId] : null
-    if (botId != null && !bot) {
-      // 不走 Bot.sendFriendMsg：账号离线时它会挂起等待上线（默认5分钟），
-      // 会把调用方（如登录接口）一起拖死
+    const bot = botId == null ? Bot : (Bot.bots?.[botId] ?? Bot[botId])
+    if (typeof bot?.pickFriend !== 'function') {
+      // 不走 Bot.sendFriendMsg：账号离线时它会挂起等待上线（默认5分钟）。
       logger.mark(`[Guoba] Bot(${botId}) 不在线，跳过给主人(${userId})发消息`)
-      return false
+      return 0
     }
-    let friend = (bot ?? Bot).pickFriend(userId)
+    const friend = bot.pickFriend(userId)
+    if (typeof friend?.sendMsg !== 'function') return 0
     logger.mark(`[Guoba] 发送主人私聊消息(${botId ?? Bot.uin}:${userId})`)
-    // 加超时兜底，避免适配器卡住导致接口一直不返回
     if (options.logText != null) {
-      const outcome = await sendLogMessage(payload => friend.sendMsg(payload), msg, options.logText)
+      const outcome = await sendLogMessage(payload => friend.sendMsg(payload), messages[0], options.logText)
       options.onOutcome?.(outcome)
-      return outcome.ok
+      return outcome.ok ? 1 : 0
     }
-    return isSendSuccess(await sendWithTimeout(payload => {
-      if (options.beforeSend?.() === false) return false
-      return friend.sendMsg(payload)
-    }, msg))
+    const combine = options.combineQQBot && (isQQBot(bot) || isQQBot(friend.bot))
+    const list = combine ? [messages.join('\n')] : messages
+    for (const msg of list) {
+      const result = await sendWithTimeout(payload => {
+        if (options.beforeSend?.() === false) return false
+        return friend.sendMsg(payload)
+      }, msg)
+      if (!isSendSuccess(result)) return 0
+    }
+    return list.length
   } catch (err) {
-    logger.mark(`[Guoba] 给主人(${userId})发消息失败：${sliceLogText(formatLogDisplay(err?.message || err), 500)}`)
-    return false
+    // 协议端的报错可能回显整条私信，验证码不能跟着进入错误日志。
+    const reason = options.sensitive ? '敏感消息发送未确认' : sliceLogText(formatLogDisplay(err?.message || err), 500)
+    logger.mark(`[Guoba] 给主人(${userId})发消息失败：${reason}`)
+    return 0
   }
 }
 

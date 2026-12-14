@@ -21,3 +21,9 @@
 export function isFakeAccount(id) {
   return id == null || id === '' || /^stdin$|sandbox$|^mock$/i.test(String(id))
 }
+
+/** QQ 官方机器人及其衍生适配器。 */
+export function isQQBot(bot) {
+  const adapter = bot?.adapter
+  return /qqbot/i.test(adapter?.id) || /qqbot/i.test(adapter?.name)
+}

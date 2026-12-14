@@ -89,7 +89,8 @@ export class LoginService extends Service {
    * 里的记录），拿不到记录才退回发给第一个真实主人。绝不广播给所有主人，
    * 否则群里每个管理员都会收到别人的验证码。
    *
-   * 文案与验证码分成两条，方便手机端长按复制。
+   * QQBot 合为一条私信，验证码单独占一行，避免后续消息发不出去。
+   * 其他协议保留分条发送，方便手机端长按复制。
    * @return {Promise<number>} 收到消息的主人数量（0 或 1）
    */
   async sendCodeToMaster(code) {
@@ -101,9 +102,10 @@ export class LoginService extends Service {
       ]
       // 指定了安全通知接收人时，验证码只发给他，避免其他主人拿到
       const securityMaster = cfg.get('auth.securityMaster')
+      const options = {sensitive: true, combineQQBot: true}
       const count = securityMaster
-        ? await sendToMasterUser(messages, securityMaster)
-        : await sendToOneMaster(messages, await this.getLoginRequester())
+        ? await sendToMasterUser(messages, securityMaster, options)
+        : await sendToOneMaster(messages, await this.getLoginRequester(), options)
       return count > 0 ? 1 : 0
     } catch (err) {
       logger.error('[Guoba] 验证码私发主人失败')

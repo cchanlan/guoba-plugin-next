@@ -1,5 +1,6 @@
 import {cfg} from "#guoba.platform";
 import {getMasterBotIds, isFakeAccount, sendToBotMaster} from '#guoba.utils'
+import {isQQBot} from '../utils/account.js'
 
 // 账号刚连上时好友列表等信息可能还没同步完，等一会儿再发。
 // 部分协议端（如 SnowLuma 等 OneBot 端）首次给某个好友发私聊要先解析 uid、建 c2c 会话，
@@ -29,12 +30,6 @@ const GUIDE_MESSAGE = [
   '',
   '面板的“网页截图”里可以开启：群里发个网址就自动截图预览（默认关闭）',
 ].join('\n')
-
-function isQQBotAdapter(botId) {
-  const bot = Bot.bots?.[botId] ?? Bot?.[botId]
-  const tag = String(bot?.adapter?.id ?? bot?.adapter?.name ?? '').toLowerCase()
-  return tag.includes('qqbot')
-}
 
 export class GuobaHelp extends plugin {
 
@@ -135,7 +130,7 @@ export class GuobaHelp extends plugin {
   }
 
   async sendGuide(botId) {
-    const qqbot = isQQBotAdapter(botId)
+    const qqbot = isQQBot(Bot.bots?.[botId] ?? Bot[botId])
     let qqbotAttemptStarted = false
     for (let attempt = 1; attempt <= GUIDE_RETRY_TIMES; attempt++) {
       // 每次发送前都确认：等待期间可能已经在面板里关掉了引导

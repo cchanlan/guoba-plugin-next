@@ -29,11 +29,7 @@ export function getRedisClient() {
     : null
 }
 
-/** 这个账号是不是 QQ 官方机器人（QQBot 适配器） */
-export function isQQBot(bot) {
-  const tag = String(bot?.adapter?.id ?? bot?.adapter?.name ?? '').toLowerCase()
-  return tag.includes('qqbot')
-}
+export {isQQBot} from '../../../../utils/account.js'
 
 /**
  * 纯 openid：`${selfId}:${openid}` 去掉账号前缀。
