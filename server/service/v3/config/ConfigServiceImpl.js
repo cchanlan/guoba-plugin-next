@@ -1,4 +1,7 @@
 import lodash from 'lodash'
+import path from 'node:path'
+import {_paths} from '#guoba.platform'
+import {groupConfigForDisplay} from '../../../utils/groupConfigExamples.js'
 import {YamlReader} from "#guoba.framework"
 import {isTRSS} from '#guoba.adapter'
 
@@ -28,6 +31,9 @@ export default class ConfigServiceImpl extends IConfigService {
 
   async getConfigData(key) {
     let jsonData = getConfigReader(key, configFile).jsonData
+    if (key === 'system.group') {
+      jsonData = groupConfigForDisplay(jsonData, path.join(_paths.root, 'config/default_config/group.yaml'))
+    }
     if (Array.isArray(jsonData)) {
       return jsonData
     }

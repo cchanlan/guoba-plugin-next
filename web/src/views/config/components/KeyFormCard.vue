@@ -239,7 +239,7 @@ watch(() => props.card.key, () => {
     <Collapse v-else-if="hydrated" v-model:activeKey="activeKeys" class="g-kf-collapse">
       <CollapsePanel v-for="entry in entries" :key="entry.key" :forceRender="false">
         <template #header>
-          <span class="g-kf-title">{{ entryTitle(entry) }}</span>
+          <span class="g-kf-title" :title="entryTitle(entry)">{{ entryTitle(entry) }}</span>
         </template>
 
         <template v-if="card.allowDel && entry.key !== 'default'" #extra>
@@ -249,7 +249,7 @@ watch(() => props.card.key, () => {
             cancel-text="取消"
             @confirm="removeEntry(entry)"
           >
-            <Button type="text" danger size="small" @click.stop>
+            <Button type="text" danger size="small" aria-label="删除此配置" title="删除此配置" @click.stop>
               <GIcon icon="ant-design:delete-outlined" :size="13" />
             </Button>
           </Popconfirm>
@@ -312,7 +312,31 @@ watch(() => props.card.key, () => {
   margin-left: 4px;
 }
 
+/* 长群名（尤其 QQBot 的复合群号）只能占用剩余空间，不能挤走删除按钮。 */
+.g-kf-collapse :deep(.ant-collapse-header) {
+  align-items: center;
+}
+
+.g-kf-collapse :deep(.ant-collapse-header-text) {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.g-kf-collapse :deep(.ant-collapse-expand-icon),
+.g-kf-collapse :deep(.ant-collapse-extra) {
+  flex: 0 0 auto;
+}
+
+.g-kf-collapse :deep(.ant-collapse-extra) {
+  margin-inline-start: 8px;
+}
+
 .g-kf-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
 }
