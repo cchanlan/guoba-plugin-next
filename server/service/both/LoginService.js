@@ -78,8 +78,17 @@ export class LoginService extends Service {
     } else {
       code = randomString(16)
     }
-    await redis.set(redisKey, code, {EX: 300})
+    await redis.set(redisKey, code, {EX: Constant.LOGIN_CAPTCHA_TTL})
     return code
+  }
+
+  /** 私聊未确认时只输出到宿主控制台，避免由 logger 再写入指令等多份日志。 */
+  async deliverLoginCode(code, purpose) {
+    const pushed = await this.sendCodeToMaster(code)
+    if (!pushed) {
+      console.log(`[Guoba] ${purpose}私聊未确认。锅巴登录验证码: ${code} （自申请起 5 分钟内有效，请勿转发）`)
+    }
+    return pushed
   }
 
   /**
@@ -107,9 +116,9 @@ export class LoginService extends Service {
         ? await sendToMasterUser(messages, securityMaster, options)
         : await sendToOneMaster(messages, await this.getLoginRequester(), options)
       return count > 0 ? 1 : 0
-    } catch (err) {
+    } catch {
+      // 协议异常可能包含私信原文，不能作为普通错误日志输出。
       logger.error('[Guoba] 验证码私发主人失败')
-      logger.error(err)
       return 0
     }
   }

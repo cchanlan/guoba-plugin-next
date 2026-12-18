@@ -222,12 +222,9 @@ export class LoginSecurityService extends Service {
     const code = randomString(16)
     const digest = crypto.createHash('sha256').update(code).digest('hex')
     await redis.set(this.captchaKey(ip), digest, {EX: Constant.LOGIN_CAPTCHA_TTL})
-    const count = await loginService.sendCodeToMaster(code)
-    if (count <= 0) {
-      await redis.del(this.captchaKey(ip), this.cooldownKey(ip))
-      throw new GuobaError('验证码未能私聊发送给主人，请检查主人账号和 Bot 私聊状态')
-    }
-    return {pushed: count, expire: Constant.LOGIN_CAPTCHA_TTL}
+    // 私聊失败时改由后台控制台交付同一个码，保留原有 IP 绑定、有效期和限频。
+    const pushed = await loginService.deliverLoginCode(code, '新设备登录')
+    return {pushed, expire: Constant.LOGIN_CAPTCHA_TTL}
   }
 
   async checkCaptcha(ip, code) {

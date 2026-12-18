@@ -17,6 +17,8 @@ export function sliceLogText(value, max) {
 
 export function redactLogSecrets(value) {
   return String(value ?? '')
+    // 只允许在宿主控制台查看，面板、历史日志、日志图和文字转发均遮住验证码（含旧版）。
+    .replace(/((?:锅巴登录验证码|您的初始化验证码为)[：:][ \t]*)[0-9a-z]+/gi, `$1${HIDDEN}`)
     .replace(/headers:\s*\{[\s\S]*?\}/gi, `headers: { ${HIDDEN} }`)
     .replace(QUOTED_SECRET, (_match, prefix, quote) => `${prefix}${quote}${HIDDEN}${quote}`)
     .replace(BARE_SECRET, (_match, prefix) => `${prefix}${HIDDEN}`)
