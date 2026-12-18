@@ -5,7 +5,8 @@
  */
 
 import {botAppId} from './avatar.js'
-import {isFakeAccount} from '../../../../utils/account.js'
+import {isFakeAccount, isQQBot} from '../../../../utils/account.js'
+import {pureId as pureOpenid} from './qqRedisStore.js'
 
 /**
  * 拉到了、但列表确实是空的，隔多久再试。
@@ -355,6 +356,87 @@ export function botOf(uin) {
   const botId = String(uin ?? '').trim()
   if (!botId) return null
   return Bot?.bots?.[botId] ?? (Bot?.[botId]?.adapter ? Bot[botId] : null) ?? (String(Bot?.uin) === botId ? Bot : null)
+}
+
+/**
+ * 会话身份：同一个会话在列表里只算一条。
+ *
+ * QQBot 的群 / 好友 id 是 `${selfId}:${openid}` 复合形式，协议端偶尔还会给裸 openid；
+ * 两种写法发出去是同一个群 / 同一个人，按纯 openid 收成一条。
+ * 其余适配器仍按原 id 区分 —— OneBot 系同一个群在两个号下是两条独立会话，不能合。
+ */
+export function contactIdentity(botId, kind, id) {
+  const owner = String(botId ?? '').trim()
+  const type = kind === 'friend' ? 'friend' : 'group'
+  const sid = String(id ?? '').trim()
+  const key = sid && isQQBot(botOf(owner)) ? pureOpenid(sid) : sid
+  return `${owner}:${type}:${key}`
+}
+
+/**
+ * 同一个会话的几种 id 写法里该留哪个。
+ *
+ * QQBot-Plugin 的黑名单、群成员等接口认 `${selfId}:${openid}` 整串，所以本账号的复合 id
+ * 优先；裸 openid 次之（发送只取最后一段，仍然发得出去）；别的账号前缀垫底。
+ */
+export function contactIdRank(botId, id) {
+  const owner = String(botId ?? '').trim()
+  const sid = String(id ?? '').trim()
+  const i = sid.lastIndexOf(':')
+  if (i === -1) return 1
+  return sid.slice(0, i) === owner ? 2 : 0
+}
+
+/**
+ * 同一个会话在缓存里的全部 id 写法（本账号的复合 id、裸 openid 等）。
+ *
+ * 置顶 / 备注 / 拉黑都按会话 key 存，重复条目被收掉之后，用户之前可能在旧写法上设过 ——
+ * 显示时要把这些别名一起看，设置时也要一起写，不然会出现「取消置顶取消不掉」。
+ */
+export function contactAliases(botId, kind, id) {
+  const owner = String(botId ?? '').trim()
+  const sid = String(id ?? '').trim()
+  const out = new Set()
+  if (!sid) return []
+  out.add(sid)
+  if (!isQQBot(botOf(owner))) return [...out]
+  const pure = pureOpenid(sid)
+  const cache = kind === 'friend' ? botOf(owner)?.fl : botOf(owner)?.gl
+  if (!(cache instanceof Map)) return [...out]
+  for (const key of cache.keys()) {
+    const candidate = String(key)
+    if (pureOpenid(candidate) === pure) out.add(candidate)
+  }
+  // 排序只为输出稳定：本账号复合 id、裸 id、别的账号前缀
+  return [...out].sort((a, b) => contactIdRank(owner, b) - contactIdRank(owner, a))
+}
+
+/**
+ * 把协议端给的 id 归到缓存里现有的那份写法，缓存里没有就原样返回。
+ *
+ * 消息事件带的 group_id 可能是裸 openid，而 `bot.gl` 里存的是复合 id；不归到同一份的话，
+ * 实时消息会落进另一个会话 key，列表上看着是两条、点开一条却没有新消息。
+ */
+export function canonicalContactId(botId, kind, id) {
+  const owner = String(botId ?? '').trim()
+  const sid = String(id ?? '').trim()
+  if (!sid || !isQQBot(botOf(owner))) return sid
+  const pure = pureOpenid(sid)
+  if (!pure) return sid
+  const cache = kind === 'friend' ? botOf(owner)?.fl : botOf(owner)?.gl
+  if (!(cache instanceof Map)) return sid
+  let best = sid
+  let bestRank = contactIdRank(owner, sid)
+  for (const key of cache.keys()) {
+    const candidate = String(key)
+    if (pureOpenid(candidate) !== pure) continue
+    const rank = contactIdRank(owner, candidate)
+    if (rank > bestRank) {
+      best = candidate
+      bestRank = rank
+    }
+  }
+  return best
 }
 
 /**

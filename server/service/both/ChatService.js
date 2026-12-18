@@ -7,7 +7,7 @@ import {autowired, GuobaError, Service} from '#guoba.framework'
 import {AssetStore, flattenOneBot, normalizeMsg, toBase64File} from './model/msgSegment.js'
 import {AudioCache} from './model/chatAudio.js'
 import {groupAvatarUrl, userAvatarUrl} from './model/avatar.js'
-import {listBots, ensureContacts, botOf, listContacts, hasContact} from './model/bots.js'
+import {listBots, ensureContacts, botOf, listContacts, hasContact, contactIdentity, contactIdRank, contactAliases, canonicalContactId} from './model/bots.js'
 import {getNote, isPinned, setPinned, isBlacklisted, setBlacklisted, setNote} from './model/chatPrefs.js'
 import {listTempSessions, rememberTempSession} from './model/chatTempSessions.js'
 import {mirrorGroupBlacklist} from './model/qqbotBlacklist.js'
@@ -569,10 +569,12 @@ export default class ChatService extends Service {
      * 私聊里「自己发的」那条，user_id 是自己，对方在 target_id 上（OneBot 的
      * message_sent 事件），拿它才能归到正确的会话去。
      */
-    const id = type === 'group'
+    const rawId = type === 'group'
       ? String(e.group_id ?? '')
       : String((self ? (e.target_id ?? e.peer_id) : null) ?? e.user_id ?? '')
-    if (!botId || !id) return
+    if (!botId || !rawId) return
+    // QQBot 的裸 openid 与复合 id 是同一个会话，归到缓存里那份写法，免得列表上出现两条
+    const id = canonicalContactId(botId, type, rawId)
 
     /**
      * QQBot 的段里有三样 OneBot 系没有的东西，交给解析层处理（见 #msgOpts）：
@@ -1318,10 +1320,27 @@ export default class ChatService extends Service {
     const kw = String(keyword ?? '').trim().toLowerCase()
     const wantBot = String(botId ?? '').trim()
 
-    const list = []
+    /**
+     * 同一个会话只显示一条。
+     *
+     * QQBot 的群 / 好友 id 是 `${selfId}:${openid}` 复合形式，协议端有时还给裸 openid，
+     * 两种写法发出去是同一个群 / 同一个人。按「账号 + 类型 + 纯 openid」收成一条，
+     * 优先留本账号的复合 id（QQBot-Plugin 的黑名单 / 成员接口认整串）。
+     */
+    const picked = new Map()
     for (const [id, info] of contacts) {
       const owner = String(info?.bot_id ?? '')
       if (wantBot && owner !== wantBot) continue
+      const sid = String(id)
+      const identity = contactIdentity(owner, isGroup ? 'group' : 'friend', sid)
+      const rank = contactIdRank(owner, sid)
+      const prev = picked.get(identity)
+      if (!prev || rank > prev.rank) picked.set(identity, {id, info, rank})
+    }
+
+    const list = []
+    for (const {id, info} of picked.values()) {
+      const owner = String(info?.bot_id ?? '')
       const sid = String(id)
       const name = String(
         (isGroup ? info?.group_name : (info?.nickname ?? info?.remark)) ?? '',
@@ -1330,7 +1349,30 @@ export default class ChatService extends Service {
       // 拿它参与搜索会让「按群名找群」变成「按我起的名字找群」，反而找不着
       if (kw && !name.toLowerCase().includes(kw) && !sid.includes(kw)) continue
       const key = sessionKey(owner, isGroup ? 'group' : 'friend', sid)
-      const active = this.#sessions.get(key)
+      /**
+       * 收掉重复条目后，旧写法上的活跃摘要与面板偏好也要跟过来 —— 否则那个群的历史
+       * 未读、置顶、备注会跟着被收掉的 id 一起「消失」。
+       */
+      const aliases = contactAliases(owner, isGroup ? 'group' : 'friend', sid)
+        .map((one) => sessionKey(owner, isGroup ? 'group' : 'friend', one))
+      let active = null
+      for (const one of aliases) {
+        const hit = this.#sessions.get(one)
+        if (!hit) continue
+        if (!active) {
+          active = {...hit}
+          continue
+        }
+        // 两种写法各收过一部分消息时，摘要取更新的那条，未读相加
+        const hitTime = Number(hit.lastTime) || 0
+        const oldTime = Number(active.lastTime) || 0
+        active = {
+          lastTime: Math.max(hitTime, oldTime),
+          lastText: hitTime >= oldTime ? hit.lastText : active.lastText,
+          unread: (Number(active.unread) || 0) + (Number(hit.unread) || 0),
+        }
+      }
+      const note = aliases.map((one) => getNote(one)).find(Boolean) || ''
       list.push({
         key,
         botId: owner,
@@ -1339,7 +1381,7 @@ export default class ChatService extends Service {
         name,
         // 群备注（用户自己起的别名）。前端显示时优先用它，真名放 title ——
         // QQBot-Web-Adapter 也是「优先备注，其次真名」，否则备注就没意义了
-        note: getNote(key),
+        note,
         // 头像地址按适配器算，QQBot 的 openid 前端拼不出来（见 model/avatar.js）
         avatar: isGroup
           ? groupAvatarUrl(sid, info?.avatar)
@@ -1348,8 +1390,8 @@ export default class ChatService extends Service {
         lastText: active?.lastText ?? '',
         unread: active?.unread ?? 0,
         // 置顶与黑名单是面板自己的状态（见 model/chatPrefs.js），列表里带上让前端能标记
-        pinned: isPinned(key),
-        blacklisted: isBlacklisted(key),
+        pinned: aliases.some((one) => isPinned(one)),
+        blacklisted: aliases.some((one) => isBlacklisted(one)),
       })
     }
 
@@ -1378,29 +1420,45 @@ export default class ChatService extends Service {
           unread: active.unread,
         })
       }
-      // 好友去重按账号：这个人可能只是别的号的好友，不能因此把本号的临时会话吞掉
+      // 好友去重按账号：这个人可能只是别的号的好友，不能因此把本号的临时会话吞掉。
+      // QQBot 的好友 id 也是复合形式，裸 openid 与复合 id 要算同一个人
       const friendKeys = new Set()
-      for (const [id, info] of contacts) friendKeys.add(`${info.bot_id}:${id}`)
+      for (const [id, info] of contacts) {
+        friendKeys.add(contactIdentity(info?.bot_id, 'friend', id))
+      }
+      const addedKeys = new Set(list.map((one) => one.key))
+      const mergedTemp = new Map()
       for (const [activeKey, item] of tempMap) {
         const sid = String(item.userId ?? '')
         if (!sid) continue
         // 已经是这个账号的好友了，交给上面好友表那一路，这里不重复
-        if (friendKeys.has(`${item.botId}:${sid}`)) continue
+        if (friendKeys.has(contactIdentity(item.botId, 'friend', sid))) continue
+        const canonical = canonicalContactId(item.botId, 'friend', sid)
+        const key = sessionKey(item.botId, 'friend', canonical)
+        if (addedKeys.has(key)) continue
         const name = item.name || this.#names.get(sid) || sid
         if (kw && !name.toLowerCase().includes(kw) && !sid.includes(kw)) continue
+        const prev = mergedTemp.get(key)
+        if (!prev || (Number(item.lastTime) || 0) > (Number(prev.lastTime) || 0)) {
+          mergedTemp.set(key, {...item, key, userId: canonical, name})
+        }
+      }
+      for (const item of mergedTemp.values()) {
+        const sid = String(item.userId ?? '')
+        const keys = this.#sessionAliases(item.botId, 'friend', sid)
         list.push({
-          key: activeKey,
+          key: item.key,
           botId: item.botId,
           type: 'friend',
           id: sid,
-          name,
-          note: getNote(activeKey),
+          name: item.name,
+          note: this.#aliasNote(item.botId, 'friend', sid),
           avatar: userAvatarUrl(sid, item.botId),
           lastTime: item.lastTime ?? 0,
           lastText: item.lastText ?? '',
           unread: item.unread ?? 0,
-          pinned: isPinned(activeKey),
-          blacklisted: isBlacklisted(activeKey),
+          pinned: keys.some((one) => isPinned(one)),
+          blacklisted: keys.some((one) => isBlacklisted(one)),
           temp: true,
         })
       }
@@ -2189,12 +2247,30 @@ export default class ChatService extends Service {
 
   /** 清掉某个会话的未读 */
   markRead(key) {
-    const session = this.#sessions.get(String(key ?? ''))
+    const raw = String(key ?? '')
+    const session = this.#sessions.get(raw)
+    let changed = false
     if (session?.unread) {
       session.unread = 0
-      this.#rev++
+      changed = true
     }
-    return {key: String(key ?? ''), rev: this.#rev}
+    /**
+     * 同一条会话的两种 id 写法各有一份活跃记录时，未读要一起清 —— 不然列表从别名那份
+     * 读出来的未读数会一直在。key 形状是 `botId:type:id`，id 本身可能带冒号。
+     */
+    const m = /^([^:]+):(group|friend):(.+)$/.exec(raw)
+    if (m) {
+      for (const one of this.#sessionAliases(m[1], m[2], m[3])) {
+        if (one === raw) continue
+        const other = this.#sessions.get(one)
+        if (other?.unread) {
+          other.unread = 0
+          changed = true
+        }
+      }
+    }
+    if (changed) this.#rev++
+    return {key: raw, rev: this.#rev}
   }
 
   /** 页面上显示的状态，顺带把账号列表给前端选号 */
@@ -2208,6 +2284,28 @@ export default class ChatService extends Service {
       attached: this.#attached,
       maxImages: MAX_SEND_IMAGES,
     }
+  }
+
+  /** 这个会话在任一 id 写法上设过的备注，主 key 优先 */
+  #aliasNote(botId, type, id) {
+    for (const key of this.#sessionAliases(botId, type, id)) {
+      const note = getNote(key)
+      if (note) return note
+    }
+    return ''
+  }
+
+  /**
+   * 一个会话在面板状态（置顶 / 拉黑 / 备注）里可能用到的全部 key，主 key 排最前。
+   *
+   * 重复条目被收成一条后，旧的 id 写法仍可能在 chat-prefs.json 里留着记录，
+   * 读写都带上它们，用户的设置不会因为 id 换了写法而失效。
+   */
+  #sessionAliases(botId, type, id) {
+    const kind = type === 'friend' ? 'friend' : 'group'
+    const aliases = contactAliases(botId, kind, id)
+    const keys = aliases.map((one) => sessionKey(botId, kind, one))
+    return keys.length ? keys : [sessionKey(botId, kind, id)]
   }
 
   /* ---------------- 群信息 / 置顶 / 拉黑 ---------------- */
@@ -2254,7 +2352,7 @@ export default class ChatService extends Service {
         liveAt = Date.now()
         this.#groupLiveCache.set(key, {at: liveAt, data: live})
         // 名字 / 人数回填进适配器的群缓存，左侧列表跟着一起更新
-        this.#applyGroupInfo(bot, gid, live)
+        this.#applyGroupInfo(bot, gid, live, owner)
       } catch (err) {
         liveError = err?.message ?? String(err)
       }
@@ -2292,7 +2390,7 @@ export default class ChatService extends Service {
        * 群备注是**面板自己记的**（右键菜单「备注」里填），不来自适配器 ——
        * QQBot-Web-Adapter 也是这么做的。OneBot 系顺手把适配器给的群备注当兜底。
        */
-      remark: getNote(key) || textOf(live, GROUP_INFO_FIELDS.remark),
+      remark: this.#aliasNote(owner, 'group', gid) || textOf(live, GROUP_INFO_FIELDS.remark),
       /** 适配器没给现取数据时，退回面板记录那份，别让卡片空着 */
       intro: textOf(live, GROUP_INFO_FIELDS.intro) || textOf(recorded, GROUP_INFO_FIELDS.intro),
       category:
@@ -2303,8 +2401,8 @@ export default class ChatService extends Service {
       liveError,
       /** 现取的时间戳（秒），前端显示「刚刚更新」用 */
       refreshedAt: liveAt ? Math.floor(liveAt / 1000) : 0,
-      pinned: isPinned(key),
-      blacklisted: isBlacklisted(key),
+      pinned: this.#sessionAliases(owner, 'group', gid).some((one) => isPinned(one)),
+      blacklisted: this.#sessionAliases(owner, 'group', gid).some((one) => isBlacklisted(one)),
     }
   }
 
@@ -2652,8 +2750,14 @@ export default class ChatService extends Service {
   setPin({botId = '', type = 'group', id = '', pinned = true} = {}) {
     const sid = String(id ?? '').trim()
     if (!sid) throw new GuobaError('缺少会话 id')
-    const key = sessionKey(botId, type, sid)
-    return {key, pinned: !!pinned, saved: setPinned(key, pinned)}
+    /**
+     * 收掉重复条目后，用户之前在另一种 id 写法上点过置顶 —— 两种写法一起改，
+     * 才不会出现「点了取消置顶，刷新后又回来了」。
+     */
+    const keys = this.#sessionAliases(botId, type, sid)
+    let saved = true
+    for (const key of keys) saved = setPinned(key, pinned) && saved
+    return {key: keys[0], pinned: !!pinned, saved}
   }
 
   /**
@@ -2665,9 +2769,11 @@ export default class ChatService extends Service {
   setGroupNote({botId = '', id = '', note = ''} = {}) {
     const sid = String(id ?? '').trim()
     if (!sid) throw new GuobaError('缺少群号')
-    const key = sessionKey(botId, 'group', sid)
-    const saved = setNote(key, note)
-    return {key, note: getNote(key), saved}
+    // 同 setPin：两种 id 写法上设过的备注一起改，避免旧那份还留着把新备注盖回去
+    const keys = this.#sessionAliases(botId, 'group', sid)
+    let saved = true
+    for (const key of keys) saved = setNote(key, note) && saved
+    return {key: keys[0], note: getNote(keys[0]), saved}
   }
 
   /**
@@ -2684,15 +2790,19 @@ export default class ChatService extends Service {
   async setBlacklist({botId = '', type = 'group', id = '', blacklisted = true} = {}) {
     const sid = String(id ?? '').trim()
     if (!sid) throw new GuobaError('缺少会话 id')
-    const key = sessionKey(botId, type, sid)
-    const saved = setBlacklisted(key, blacklisted)
+    // 同 setPin：两种 id 写法一起改，取消拉黑才不会只去掉一半
+    const keys = this.#sessionAliases(botId, type, sid)
+    let saved = true
+    for (const key of keys) saved = setBlacklisted(key, blacklisted) && saved
 
     let mirrored = false
     let note = ''
     if (type === 'friend') {
       note = '私聊拉黑只记在锅巴面板里，机器人那边不受影响'
     } else if (isQQBot(this.#bot(botId))) {
-      const res = await mirrorGroupBlacklist(sid, blacklisted)
+      // QQBot-Plugin 的黑名单按 `${selfId}:${openid}` 整串存，优先用本账号的复合写法
+      const mirrorId = contactAliases(botId, 'group', sid)[0] ?? sid
+      const res = await mirrorGroupBlacklist(mirrorId, blacklisted)
       mirrored = res.ok
       note = res.note
     } else {
@@ -2706,8 +2816,12 @@ export default class ChatService extends Service {
     // 多号同群时全局表只剩最后那个号的条目，按账号读才拿得对
     const map = botId ? botOf(botId)?.gl : Bot.getGroupMap?.()
     if (!(map instanceof Map)) return null
-    const entry = map.get(Number(gid) || gid)
-    return entry && typeof entry === 'object' ? entry : null
+    // 传进来的 id 可能和缓存里那份写法不一样，两种都试一下
+    for (const one of contactAliases(botId, 'group', gid)) {
+      const entry = map.get(Number(one) || one)
+      if (entry && typeof entry === 'object') return entry
+    }
+    return null
   }
 
   /**
@@ -2787,11 +2901,18 @@ export default class ChatService extends Service {
    * 会话列表的名字与人数都从 `bot.gl` 读（见 {@link listSessions}），不写回去的话
    * 「刷新群信息」就只刷新了弹窗、左侧列表纹丝不动。
    */
-  #applyGroupInfo(bot, gid, data) {
+  #applyGroupInfo(bot, gid, data, botId = '') {
     const map = bot?.gl
     if (!(map instanceof Map)) return
-    const entry = map.get(Number(gid) || gid)
-    if (!entry || typeof entry !== 'object') return
+    let entry = null
+    for (const one of contactAliases(botId, 'group', gid)) {
+      const hit = map.get(Number(one) || one)
+      if (hit && typeof hit === 'object') {
+        entry = hit
+        break
+      }
+    }
+    if (!entry) return
     const name = textOf(data, GROUP_INFO_FIELDS.name)
     const memberCount = numOf(data, GROUP_INFO_FIELDS.memberCount)
     const maxMemberCount = numOf(data, GROUP_INFO_FIELDS.maxMemberCount)

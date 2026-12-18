@@ -1,7 +1,7 @@
 import {autowired, Pager, Result} from '#guoba.framework'
 import {ApiController} from '#guoba.platform'
 import {groupAvatarUrl, userAvatarUrl} from '../../service/both/model/avatar.js'
-import {ensureContacts, listBots, listContacts} from '../../service/both/model/bots.js'
+import {ensureContacts, listBots, listContacts, contactIdentity, contactIdRank} from '../../service/both/model/bots.js'
 import {groupInfo, friendInfo} from '../../service/both/model/contactInfo.js'
 
 /** QQ相关操作 */
@@ -123,12 +123,25 @@ export class OicqController extends ApiController {
       filter = (item) => groupId.includes(String(item.group_id))
     }
 
+    /**
+     * 同一个群只留一条。
+     *
+     * QQBot 的群 id 有 `${selfId}:${groupOpenid}` 与裸 openid 两种写法，发出去是同一个群；
+     * 按「账号 + 类型 + 纯 openid」收成一条，优先留本账号的复合 id。
+     */
+    const picked = new Map()
     for (let [, raw] of groupList) {
       const item = groupInfo(raw)
       if (!item) continue
       // Bot.getGroupMap() 是把所有账号合起来的，按选中的账号再滤一道。
       // bot_id 是宿主按数字 Uin 塞进去的，前端传回来是字符串，所以两边都转成字符串比
       if (bot_id && String(item.bot_id) !== String(bot_id)) continue
+      const identity = contactIdentity(item.bot_id, 'group', item.group_id)
+      const rank = contactIdRank(item.bot_id, item.group_id)
+      const prev = picked.get(identity)
+      if (!prev || rank > prev.rank) picked.set(identity, {item, rank})
+    }
+    for (let {item} of picked.values()) {
       if (filter(item)) {
         list.push(item)
       }
@@ -177,11 +190,18 @@ export class OicqController extends ApiController {
       filter = (item) => userId.includes(String(item.user_id))
     }
 
+    const picked = new Map()
     for (let [, raw] of friendList) {
       const item = friendInfo(raw)
       if (!item) continue
       // 同 queryGroupList：合并表按选中账号再滤一道
       if (bot_id && String(item.bot_id) !== String(bot_id)) continue
+      const identity = contactIdentity(item.bot_id, 'friend', item.user_id)
+      const rank = contactIdRank(item.bot_id, item.user_id)
+      const prev = picked.get(identity)
+      if (!prev || rank > prev.rank) picked.set(identity, {item, rank})
+    }
+    for (let {item} of picked.values()) {
       if (filter(item)) {
         list.push(item)
       }
