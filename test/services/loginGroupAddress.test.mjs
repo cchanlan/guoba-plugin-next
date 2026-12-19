@@ -6,7 +6,7 @@ const LOCAL = 'http://192.168.5.4:2536/guoba'
 const REMOTE = 'http://14.145.44.18:2536/guoba'
 const CUSTOM = 'http://panel.example.com/guoba'
 
-function setup(t, {platform, isGroup, loginInGroup, privateSent = 1}) {
+function setup(t, {platform, isGroup, loginInGroup, configured = true, privateSent = 1}) {
   const state = {replies: [], logs: [], privateSends: [], loginInGroup}
   const modules = {
     '#guoba.platform': `
@@ -17,7 +17,7 @@ function setup(t, {platform, isGroup, loginInGroup, privateSent = 1}) {
       export const autowired = name => name === 'loginService'
         ? { getWebAddress: async () => ({custom: ['${CUSTOM}'], local: ['${LOCAL}'], remote: ['${REMOTE}']}) }
         : name === 'loginSecurityService'
-          ? { configured: true }
+          ? { configured: ${configured} }
           : { getInfo: async () => null, unfreeze: async () => false }
     `,
     '#guoba.utils': `
@@ -74,7 +74,7 @@ function assertNoAddress(text) {
   for (const url of [LOCAL, REMOTE, CUSTOM]) assert.ok(!String(text).includes(url), `群里出现了地址 ${url}`)
 }
 
-test('官bot 群聊登录：地址走私聊与后台日志，群里只提示去后台查看', async t => {
+test('官bot 群聊登录：完整内容合成一条私信，群里只提示去后台查看', async t => {
   const {state, e} = setup(t, {platform: 'QQ-group', isGroup: true, loginInGroup: false})
   const {GuobaLogin} = await import('../../apps/login.js?group-address-qqbot')
   const p = new GuobaLogin(e)
@@ -84,12 +84,14 @@ test('官bot 群聊登录：地址走私聊与后台日志，群里只提示去�
   const [{msg, target, options}] = state.privateSends
   assert.deepEqual(target, {botId: '2854196306', userId: '2606138772'})
   assert.equal(options.combineQQBot, true)
-  assert.ok(msg.some(i => String(i).includes(LOCAL)), '私聊里应带上地址')
+  assert.equal(msg.length, 1)
+  assert.ok(String(msg[0]).includes(LOCAL), '私聊里应带上地址')
+  assert.ok(String(msg[0]).includes('当前已启用用户名密码登录'), '私聊里应带上登录提示')
   assert.equal(state.replies.length, 1)
   for (const reply of state.replies) assertNoAddress(reply)
 })
 
-test('普通协议群聊登录：地址只走私聊，群里不出现任何地址', async t => {
+test('普通协议群聊登录：按私聊样式发送提示和合并转发，群里不出现地址', async t => {
   const {state, e} = setup(t, {isGroup: true, loginInGroup: false})
   const {GuobaLogin} = await import('../../apps/login.js?group-address-onebot')
   const p = new GuobaLogin(e)
@@ -98,10 +100,33 @@ test('普通协议群聊登录：地址只走私聊，群里不出现任何地�
   assert.equal(state.privateSends.length, 1)
   const [{msg, target, options}] = state.privateSends
   assert.deepEqual(target, {botId: '2854196306', userId: '2606138772'})
-  assert.equal(options.combineQQBot, true)
-  assert.ok(msg.some(i => String(i).includes(LOCAL)), '私聊里应带上地址')
+  assert.equal(options.combineQQBot, false)
+  assert.equal(msg.length, 2)
+  assert.equal(msg[0], '当前已启用用户名密码登录，请使用以下地址打开面板：')
+  assert.deepEqual(msg[1], {forward: [
+    '这是锅巴面板的地址，请使用用户名密码登录：',
+    '自定义地址：', CUSTOM,
+    '内网地址：', LOCAL,
+    '外网地址：', REMOTE,
+    '外网地址默认不开放，要从外网访问请发「#开启锅巴外网」。',
+    '忘记账号或密码可发送“#锅巴重置账号”。',
+  ]})
   assert.equal(state.replies.length, 1)
   assertNoAddress(state.replies[0])
+})
+
+test('官bot 未设置账号密码时，合并私信包含全部登录说明', async t => {
+  const {state, e} = setup(t, {platform: 'QQ-group', isGroup: true, loginInGroup: false, configured: false})
+  const {GuobaLogin} = await import('../../apps/login.js?group-address-qqbot-unconfigured')
+  const p = new GuobaLogin(e)
+  p.e = e
+  await p.login()
+  assert.equal(state.privateSends.length, 1)
+  const [{msg}] = state.privateSends
+  assert.equal(msg.length, 1)
+  assert.ok(String(msg[0]).includes('欢迎回来主人~'))
+  assert.ok(String(msg[0]).includes('获取登录令牌'))
+  assert.ok(String(msg[0]).includes(LOCAL))
 })
 
 test('私聊发送失败时，地址只留后台日志，群里不给地址', async t => {

@@ -188,6 +188,9 @@ export class GuobaLogin extends plugin {
     const message = configured
       ? ['这是锅巴面板的地址，请使用用户名密码登录：']
       : ['欢迎回来主人~\n这是您的登录地址：']
+    const loginNotice = configured
+      ? '当前已启用用户名密码登录，请使用以下地址打开面板：'
+      : null
 
     // 文案与网址分条发送，方便手机端长按复制
     const pushAddress = (title, list) => {
@@ -239,10 +242,19 @@ export class GuobaLogin extends plugin {
     if (inGroup && !allowGroup) {
       let sent = 0
       try {
-        sent = await sendToOneMaster(message, {
+        let privateMessages
+        if (platformStyle) {
+          // 官bot 不支持和普通协议一样的转发卡片，所有内容合成一条私信。
+          privateMessages = [[loginNotice, ...message].filter(Boolean).join('\n')]
+        } else {
+          // 普通协议沿用私聊触发时的样式：提示单独一条，地址内容合成一张转发卡片。
+          const forward = await makeForwardMsg(this.e, message)
+          privateMessages = loginNotice ? [loginNotice, forward] : [forward]
+        }
+        sent = await sendToOneMaster(privateMessages, {
           botId: this.e.self_id != null ? String(this.e.self_id) : null,
           userId: this.e.user_id,
-        }, {combineQQBot: true})
+        }, {combineQQBot: platformStyle})
       } catch (err) {
         logger.error('[Guoba] 面板地址私聊发送失败')
         logger.error(err)
@@ -270,7 +282,7 @@ export class GuobaLogin extends plugin {
     }
 
     if (configured) {
-      await this.reply('当前已启用用户名密码登录，请使用以下地址打开面板：')
+      await this.reply(loginNotice)
     }
     await this.reply(await makeForwardMsg(this.e, message))
   }
