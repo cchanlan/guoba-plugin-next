@@ -26,6 +26,7 @@ export class FileController extends ApiController {
     this.get('/recycle', this.recycleList)
     this.post('/recycle/restore', this.recycleRestore)
     this.post('/recycle/purge', this.recyclePurge)
+    this.post('/recycle/purge-all', this.recyclePurgeAll)
     this.get('/list', this.list)
     this.get('/context',this.context)
     this.get('/read', this.read)
@@ -46,6 +47,7 @@ export class FileController extends ApiController {
   async recycleList(req){return Result.ok(this.fileService.recycleList(req.gateVerified))}
   async recycleRestore(req){return Result.ok(this.fileService.recycleRestore(req.body?.id,req.gateVerified))}
   async recyclePurge(req){return Result.ok(this.fileService.recyclePurge(req.body?.id,req.gateVerified))}
+  async recyclePurgeAll(req){return Result.ok(this.fileService.recyclePurgeAll(req.gateVerified))}
 
   async list(req) {
     return Result.ok(this.fileService.list(req.query?.path))

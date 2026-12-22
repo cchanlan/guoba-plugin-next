@@ -12,7 +12,12 @@ export class RecycleBin {
   }
   settings() {
     const s=this.options() || {}
-    return {enabled:s.enabled !== false, maxBytes:Math.max(1,Math.min(102400,Number(s.maxMiB)||2048))*1024*1024}
+    return {
+      enabled:s.enabled !== false,
+      maxBytes:Math.max(1,Math.min(102400,Number(s.maxMiB)||2048))*1024*1024,
+      autoPurgeEnabled:s.autoPurgeEnabled === true,
+      retentionDays:Math.max(1,Math.min(3650,Math.trunc(Number(s.retentionDays))||30)),
+    }
   }
   base(id) { return path.join(this.dir,validId(id)) }
   write(m) { atomicJson(this.boundary,path.join(this.base(m.id),'item.json'),m) }
@@ -67,6 +72,7 @@ export class RecycleBin {
         bytes=stats.size
       }
       if(this.list().damaged)throw new GuobaError('回收站有异常记录，请检查后再移入文件')
+      if(settings.autoPurgeEnabled)this.purgeExpired()
       if(this.list().used+bytes>settings.maxBytes)throw new GuobaError('回收站容量不足，请先清理；原文件未删除')
       if(!sameIdentity(this.boundary.stat(abs),before))throw new GuobaError('文件已变化，请刷新后重试')
       const id=randomUUID(), base=this.base(id)
@@ -104,12 +110,46 @@ export class RecycleBin {
       return {ok:true,path:m.path}
     } finally {parent.close();source.close()}
   }
-  purge(id,authorize) {
-    if(this.busy)throw new GuobaError('回收站忙，请稍后重试')
+  purgeMany(items,authorize=()=>{}) {
+    const purged=[],failed=[]
+    for(const item of items){
+      try {
+        this.#purgeOne(item.id,authorize)
+        purged.push(item.id)
+      } catch(e) {
+        const message=e?.message || String(e)
+        failed.push({id:item.id,path:item.path,message})
+        globalThis.logger?.warn?.(`[Guoba] 回收站自动清理 ${item.path || item.id} 失败：${message}`)
+      }
+    }
+    return {ok:failed.length===0,purged:purged.length,failed}
+  }
+  purgeAll(authorize) {
+    const state=this.list(authorize)
+    const result=this.purgeMany(state.items,authorize)
+    const remaining=this.list(authorize).items.length
+    return {...result,damaged:state.damaged,remaining}
+  }
+  purgeExpired(now=Date.now()) {
+    const settings=this.settings()
+    if(!settings.autoPurgeEnabled){
+      return {ok:true,purged:0,failed:[],damaged:0,retentionDays:settings.retentionDays,cutoff:null}
+    }
+    const cutoff=now-settings.retentionDays*24*60*60*1000
+    const state=this.list()
+    const expired=state.items.filter(item=>Number.isFinite(item.createdAt) && item.createdAt<=cutoff)
+    const result=this.purgeMany(expired)
+    return {...result,damaged:state.damaged,retentionDays:settings.retentionDays,cutoff}
+  }
+  #purgeOne(id,authorize) {
     const m=this.recover(this.read(validId(id)))
     authorize(this.boundary.resolve(m.path))
     if(!['ready','purging','interrupted'].includes(m.state))throw new GuobaError('此记录当前不能清理')
     m.state='purging';this.write(m)
     this.boundary.remove(this.base(id));return {ok:true}
+  }
+  purge(id,authorize) {
+    if(this.busy)throw new GuobaError('回收站忙，请稍后重试')
+    return this.#purgeOne(id,authorize)
   }
 }

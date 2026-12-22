@@ -105,7 +105,9 @@ export function supportGuoba () {
         // },
         {label:'文件管理',component:'SOFT_GROUP_BEGIN'},
         {field:'fileManager.recycleBin.enabled',label:'启用文件回收站',component:'Switch',bottomHelpMessage:'文件管理删除先移入回收站；关闭后为永久删除。已有回收内容仍可恢复。'},
-        {field:'fileManager.recycleBin.maxMiB',label:'回收站容量（MiB）',component:'InputNumber',componentProps:{min:1,max:102400},bottomHelpMessage:'满时拒绝移入，不自动清空，不静默永久删除。'},
+        {field:'fileManager.recycleBin.maxMiB',label:'回收站容量（MiB）',component:'InputNumber',componentProps:{min:1,max:102400},bottomHelpMessage:'满时拒绝移入，不静默永久删除；可在回收站手动清理。'},
+        {field:'fileManager.recycleBin.autoPurgeEnabled',label:'自动清理到期回收',component:'Switch',bottomHelpMessage:'开启后每 6 小时检查一次，并会在移入新文件前顺带清理；异常记录不会被自动删除。'},
+        {field:'fileManager.recycleBin.retentionDays',label:'自动清理期限（天）',component:'InputNumber',componentProps:{min:1,max:3650},bottomHelpMessage:'超过这个天数的回收内容会被彻底删除；仅在「自动清理到期回收」开启时生效，默认 30 天。'},
         {field:'fileManager.resumableUploads.maxMiB',label:'断点暂存预算（MiB）',component:'InputNumber',componentProps:{min:512,max:65536},bottomHelpMessage:'按每文件3倍预留。断点绑定当前登录会话，可在文件管理或备份管理的「上传断点」清理。'},
         {
           label: '服务器配置',

@@ -36,6 +36,30 @@ export default class FileService extends Service {
     this.boundary = new FileBoundary(root || _paths.root)
     this.root = this.boundary.root
     this.recycle = new RecycleBin(this.boundary, () => cfg.get('fileManager.recycleBin'))
+    this.#scheduleRecycleAutoPurge()
+  }
+
+  #scheduleRecycleAutoPurge() {
+    const key=Symbol.for('guoba.fileManager.recycleBin.autoPurgeTimers')
+    for(const timer of globalThis[key] || []) clearTimeout(timer)
+    const run=()=>this.#runRecycleAutoPurge()
+    const initial=setTimeout(run,15000)
+    const interval=setInterval(run,6*60*60*1000)
+    initial.unref?.()
+    interval.unref?.()
+    globalThis[key]=[initial,interval]
+  }
+
+  #runRecycleAutoPurge() {
+    try {
+      const result=this.recycle.purgeExpired()
+      if(result.purged)globalThis.logger?.mark?.(`[Guoba] 回收站已自动清理 ${result.purged} 项超过 ${result.retentionDays} 天的记录`)
+      if(result.failed?.length)globalThis.logger?.warn?.(`[Guoba] 回收站自动清理有 ${result.failed.length} 项失败，已保留并等待下次重试`)
+      return result
+    } catch(e) {
+      globalThis.logger?.warn?.(`[Guoba] 回收站自动清理失败：${e?.message || e}`)
+      return null
+    }
   }
 
   #resolve(rel = '') {
@@ -190,9 +214,13 @@ export default class FileService extends Service {
     return {ok:true,recycled:false}
   }
 
-  recycleList(gateVerified) {return this.recycle.list(abs=>this.#assertWritable(abs,gateVerified))}
+  recycleList(gateVerified) {
+    this.#runRecycleAutoPurge()
+    return this.recycle.list(abs=>this.#assertWritable(abs,gateVerified))
+  }
   recycleRestore(id,gateVerified) {return this.recycle.restore(id,abs=>this.#assertWritable(abs,gateVerified))}
   recyclePurge(id,gateVerified) {return this.recycle.purge(id,abs=>this.#assertWritable(abs,gateVerified))}
+  recyclePurgeAll(gateVerified) {return this.recycle.purgeAll(abs=>this.#assertWritable(abs,gateVerified))}
 
   /** 断点会话创建和提交均重新检查权限；不依赖旧的二级验证状态。 */
   uploadTarget(rel, name, gateVerified, prepare = false) {
