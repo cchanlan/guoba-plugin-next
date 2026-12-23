@@ -100,7 +100,8 @@ export default defineConfig({
     // 产物直接输出到后端静态目录
     outDir: OUT_DIR,
     emptyOutDir: true,
-    chunkSizeWarningLimit: 1500,
+    // Monaco 主体是打开编辑器后才加载的动态分片，体量天生比普通页面大，单独放宽阈值
+    chunkSizeWarningLimit: 3200,
     rollupOptions: {
       input: {
         mainApp: fileURLToPath(new URL('./index.html', import.meta.url)),
@@ -111,6 +112,8 @@ export default defineConfig({
         // 拆包：把不常变的第三方库单独分出来，方便浏览器缓存
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return
+          // Monaco 交给自动分片：它是 GCodeEditor 里动态 import 的，不能塞进常驻 vendor，也不能手动成片让 Vite 的 preload 助手被归进来
+          if (id.includes('monaco-editor')) return undefined
           if (/[\\/]node_modules[\\/](vue|vue-router|pinia|@vue)[\\/]/.test(id)) return 'vue'
           if (id.includes('ant-design-vue')) return 'antd'
           if (id.includes('marked') || id.includes('dompurify')) return 'markdown'

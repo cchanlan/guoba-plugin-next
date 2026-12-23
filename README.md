@@ -99,7 +99,7 @@ npm install express multer jsonwebtoken
 
 - [guoba-yunzai/guoba-plugin](https://github.com/guoba-yunzai/guoba-plugin) —— 上游项目
 - [Yunzai-Bot](https://github.com/yoimiya-kokomi/Yunzai-Bot)、[Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai)、[TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) —— 宿主框架
-- [Ant Design Vue](https://antdv.com/)、[Vue](https://vuejs.org/)、[Vite](https://vitejs.dev/) —— 前端工具
+- [Ant Design Vue](https://antdv.com/)、[Vue](https://vuejs.org/)、[Vite](https://vitejs.dev/)、[Monaco Editor](https://microsoft.github.io/monaco-editor/) —— 前端工具
 
 ## 开源协议
 

@@ -5,35 +5,62 @@
  * 预览 / 编辑、新建、重命名这三件在 PC 和手机上是同一套交互（都是 antd 的 Modal），
  * 所以不按端拆，放在这里给两个视图共用。
  */
+import { computed } from 'vue'
 import GIcon from '@/components/GIcon.vue'
+import GCodeEditor from '@/components/GCodeEditor.vue'
+import { isCodeFilename } from '@/utils/codeLanguage'
 import type { FileManager } from '../useFileManager'
 
-defineProps<{ vm: FileManager }>()
+const props = defineProps<{ vm: FileManager }>()
+
+/** 代码/配置/标记文件用 Monaco，普通 txt 与日志继续轻量文本预览 */
+const isCodeFile = computed(() => props.vm.viewMode === 'text' && isCodeFilename(props.vm.viewName))
+
+const viewWidth = computed(() => {
+  if (props.vm.viewMode === 'image') return 'min(90vw, 960px)'
+  return isCodeFile.value ? 'min(94vw, 1160px)' : '760px'
+})
 </script>
 
 <template>
-  <!-- 预览 / 编辑：图片直接看大图，文本按内容宽度居中展示，可切编辑 -->
+  <!-- 预览 / 编辑：图片直接看大图，代码用 Monaco，普通文本按内容宽度展示 -->
   <a-modal
-    v-model:open="vm.viewOpen"
+    :open="vm.viewOpen"
     :title="vm.viewName"
-    :width="vm.viewMode === 'image' ? 'min(90vw, 960px)' : '760px'"
+    :width="viewWidth"
     :footer="null"
+    :mask-closable="!vm.editing"
+    :keyboard="!vm.editing"
     destroy-on-close
+    @cancel="vm.requestCloseView"
   >
-    <a-button size="small" type="text" @click="vm.copyPath(vm.viewPath)"><GIcon icon="ant-design:copy-outlined" :size="13" />复制文件路径</a-button>
-    <div class="g-files-preview">
+    <a-button size="small" type="text" @click="vm.copyPath(vm.viewPath)">
+      <GIcon icon="ant-design:copy-outlined" :size="13" />复制文件路径
+    </a-button>
+    <div class="g-files-preview" :class="{ 'is-code': isCodeFile }">
       <template v-if="vm.viewMode === 'image'">
         <img :src="vm.fileUrl(vm.viewPath)" :alt="vm.viewName" class="g-files-img" />
       </template>
       <template v-else-if="vm.viewMode === 'text'">
-        <pre v-if="!vm.editing" class="g-files-code">{{ vm.viewContent }}</pre>
-        <a-textarea
-          v-else
-          v-model:value="vm.viewContent"
-          :auto-size="{ minRows: 2 }"
-          spellcheck="false"
-          class="g-files-edit"
+        <GCodeEditor
+          v-if="isCodeFile"
+          v-model="vm.viewContent"
+          :filename="vm.viewName"
+          :read-only="!vm.editing"
+          :minimap="true"
+          height="min(64vh, 680px)"
+          @save="vm.savePreview"
         />
+        <template v-else>
+          <pre v-if="!vm.editing" class="g-files-code">{{ vm.viewContent }}</pre>
+          <a-textarea
+            v-else
+            v-model:value="vm.viewContent"
+            :auto-size="{ minRows: 2 }"
+            spellcheck="false"
+            class="g-files-edit"
+          />
+        </template>
       </template>
     </div>
 
@@ -45,7 +72,7 @@ defineProps<{ vm: FileManager }>()
         </a-button>
       </template>
       <template v-else>
-        <a-button @click="vm.editing = false">取消</a-button>
+        <a-button @click="vm.cancelEdit">取消</a-button>
         <a-button type="primary" :loading="vm.saving" @click="vm.savePreview">保存</a-button>
       </template>
     </div>
@@ -72,12 +99,16 @@ defineProps<{ vm: FileManager }>()
 </template>
 
 <style scoped>
-/* 预览区：内容块居中，宽度自适应内容，不占满整个 modal */
+/* 预览区：图片和普通文本居中，代码编辑器占满弹窗宽度 */
 .g-files-preview {
   text-align: center;
 }
 
-/* 代码块 inline-block，由内容（最长行）决定宽度；超宽内部横向滚动 */
+.g-files-preview.is-code {
+  text-align: left;
+}
+
+/* 普通文本代码块 inline-block，由内容（最长行）决定宽度；超宽内部横向滚动 */
 .g-files-code {
   display: inline-block;
   max-width: 100%;
@@ -104,8 +135,6 @@ defineProps<{ vm: FileManager }>()
 
 .g-files-edit {
   text-align: left;
-  /* 跟预览的 pre 同一套排版：padding / 字号 / 行高一致，高度才对得上；
-     auto-size 让高度跟随内容行数，超长时在这里封顶内部滚动 */
   max-height: 60vh;
   overflow-y: auto;
   padding: 10px !important;

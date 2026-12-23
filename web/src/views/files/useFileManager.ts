@@ -94,8 +94,10 @@ export function useFileManager() {
   const viewPath = ref('')
   const viewName = ref('')
   const viewContent = ref('')
+  const originalContent = ref('')
   const editing = ref(false)
   const saving = ref(false)
+  const isDirty = computed(() => viewContent.value !== originalContent.value)
 
   /* 新建 */
   const createOpen = ref(false)
@@ -240,6 +242,7 @@ export function useFileManager() {
       viewPath.value = rel
       viewName.value = f.name
       viewContent.value = ''
+      originalContent.value = ''
       editing.value = false
       viewOpen.value = true
       return
@@ -251,6 +254,7 @@ export function useFileManager() {
       viewPath.value = rel
       viewName.value = f.name
       viewContent.value = data.content
+      originalContent.value = data.content
       editing.value = false
       viewOpen.value = true
     } catch (e: any) {
@@ -272,6 +276,7 @@ export function useFileManager() {
       viewPath.value = rel
       viewName.value = f.name
       viewContent.value = data.content
+      originalContent.value = data.content
       editing.value = true
       viewOpen.value = true
     } catch (e: any) {
@@ -281,12 +286,17 @@ export function useFileManager() {
   }
 
   async function savePreview() {
+    if (saving.value) return
     const target = viewPath.value
     const content = viewContent.value
     saving.value = true
     try {
       await apiFileSave({ path: target, content })
-      if (viewPath.value === target) viewOpen.value = false
+      if (viewPath.value === target) {
+        originalContent.value = content
+        viewOpen.value = false
+        editing.value = false
+      }
       message.success('已保存')
       load()
     } catch {
@@ -296,6 +306,42 @@ export function useFileManager() {
     }
   }
 
+  /** 关闭预览弹窗；编辑态有未保存内容时先确认，别让点 X 直接吞掉改动 */
+  function requestCloseView() {
+    if (!editing.value || !isDirty.value) {
+      viewOpen.value = false
+      editing.value = false
+      return
+    }
+    Modal.confirm({
+      title: '放弃未保存的修改？',
+      content: '当前文件还有改动没有保存，关闭后会丢失。',
+      okText: '放弃修改',
+      cancelText: '继续编辑',
+      onOk() {
+        viewOpen.value = false
+        editing.value = false
+      },
+    })
+  }
+
+  /** 从编辑态取消：有改动时确认丢弃，并恢复到打开时的内容 */
+  function cancelEdit() {
+    if (!isDirty.value) {
+      editing.value = false
+      return
+    }
+    Modal.confirm({
+      title: '放弃未保存的修改？',
+      content: '这次修改还没有保存，确定恢复成打开时的内容吗？',
+      okText: '放弃修改',
+      cancelText: '继续编辑',
+      onOk() {
+        viewContent.value = originalContent.value
+        editing.value = false
+      },
+    })
+  }
   /** 图片 / 文本下载地址，票据走 query 才能直接进 <img> / <a> */
   function fileUrl(rel: string) {
     return fileDownloadUrl(rel, mediaTicket.value)
@@ -576,9 +622,13 @@ export function useFileManager() {
       viewPath,
       viewName,
       viewContent,
+      originalContent,
       editing,
       saving,
+      isDirty,
       savePreview,
+      requestCloseView,
+      cancelEdit,
       fileUrl,
       onOpen,
       onEdit,

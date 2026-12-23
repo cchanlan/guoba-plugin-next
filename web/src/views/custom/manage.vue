@@ -100,11 +100,31 @@ const saving = ref(false)
 const activeTab = ref('html')
 const form = reactive(emptyForm())
 
+/** 弹窗打开时的表单快照，用来拦一下误点取消 / 右上角关闭 */
+const originalSnapshot = ref('')
+
+function formSnapshot() {
+  return JSON.stringify({
+    id: form.id,
+    title: form.title,
+    icon: form.icon,
+    mode: form.mode,
+    priority: form.priority,
+    html: form.html,
+    css: form.css,
+    js: form.js,
+    api: form.api,
+  })
+}
+
+const formDirty = computed(() => open.value && formSnapshot() !== originalSnapshot.value)
+
 const idInvalid = computed(() => !!form.id && !/^[A-Za-z0-9_-]+$/.test(form.id))
 
 function reset(data?: CustomPageSource) {
   Object.assign(form, emptyForm(), data ? { ...data, create: false } : {})
   activeTab.value = 'html'
+  originalSnapshot.value = formSnapshot()
 }
 
 function create() {
@@ -132,12 +152,14 @@ function onModeChange(mode: any) {
 }
 
 async function save() {
+  if (saving.value) return
   if (!form.id.trim()) return message.warn('请填写页面 id')
   if (idInvalid.value) return message.warn('页面 id 只允许字母、数字、下划线和中划线')
   if (!form.title.trim()) return message.warn('请填写页面标题')
   saving.value = true
   try {
     await apiSaveStorePage({ ...form })
+    originalSnapshot.value = formSnapshot()
     open.value = false
     // 侧边栏要跟着变
     await auth.loadUserInfo()
@@ -145,6 +167,27 @@ async function save() {
   } finally {
     saving.value = false
   }
+}
+
+/** Ctrl+S 从编辑器保存；正在保存时不重复发请求 */
+function saveFromEditor() {
+  if (!saving.value) void save()
+}
+
+function requestClose() {
+  if (!formDirty.value) {
+    open.value = false
+    return
+  }
+  Modal.confirm({
+    title: '放弃未保存的修改？',
+    content: '当前页面的内容还有改动没有保存，关闭后会丢失。',
+    okText: '放弃修改',
+    cancelText: '继续编辑',
+    onOk() {
+      open.value = false
+    },
+  })
 }
 
 function remove(page: any) {
@@ -220,13 +263,16 @@ function visit(page: any) {
     </Table>
 
     <Modal
-      v-model:open="open"
+      :open="open"
       :title="form.create ? '新建页面' : `编辑「${form.title || form.id}」`"
       :confirm-loading="saving"
-      :width="820"
+      :mask-closable="false"
+      destroy-on-close
+      :width="'min(94vw, 1040px)'"
       ok-text="保存"
       cancel-text="取消"
       @ok="save"
+      @cancel="requestClose"
     >
       <div class="g-manage-form">
         <div class="g-manage-row">
@@ -260,9 +306,9 @@ function visit(page: any) {
         </div>
       </div>
 
-      <Tabs v-model:activeKey="activeTab" size="small">
+      <Tabs v-model:activeKey="activeTab" size="small" destroy-inactive-tab-pane>
         <TabPane key="html" :tab="form.mode === 'frame' ? 'HTML 文档' : 'HTML 片段'">
-          <GCodeEditor v-model="form.html" :rows="15" />
+          <GCodeEditor v-model="form.html" language="html" filename="index.html" :rows="18" @save="saveFromEditor" />
           <p class="g-manage-hint">
             <template v-if="form.mode === 'frame'">
               完整的 HTML 文档，自己 <code>&lt;link href="style.css"&gt;</code> /
@@ -274,13 +320,13 @@ function visit(page: any) {
           </p>
         </TabPane>
         <TabPane key="css" tab="CSS">
-          <GCodeEditor v-model="form.css" :rows="15" />
+          <GCodeEditor v-model="form.css" language="css" filename="style.css" :rows="18" @save="saveFromEditor" />
         </TabPane>
         <TabPane key="js" tab="JS">
-          <GCodeEditor v-model="form.js" :rows="15" />
+          <GCodeEditor v-model="form.js" language="javascript" filename="script.js" :rows="18" @save="saveFromEditor" />
         </TabPane>
         <TabPane key="api" tab="接口 (可选)">
-          <GCodeEditor v-model="form.api" :rows="15" :placeholder="API_TPL" />
+          <GCodeEditor v-model="form.api" language="javascript" filename="api.js" :rows="18" :placeholder="API_TPL" @save="saveFromEditor" />
           <p class="g-manage-hint">
             导出 <code>init(ctx)</code> 就能注册接口，挂在
             <code>/api/custom/_page/{{ form.id || '页面id' }}</code> 下，自动带登录鉴权。
