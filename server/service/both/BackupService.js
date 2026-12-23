@@ -9,13 +9,13 @@ import YAML from 'yaml'
 import {autowired, GuobaError, Service} from '#guoba.framework'
 import {_paths, cfg} from '#guoba.platform'
 import {ZipWriter, readEntries, extractEntry, safeJoin} from '../../utils/zip.js'
-import {NEED_SHELL, PLUGIN_NAME_RE, PNPM} from '../../utils/pluginDeps.js'
+import {NEED_SHELL, PNPM} from '../../utils/pluginDeps.js'
 import {
   discoverTarget, discoverPlain, repoInfo, sanitizeRemote, shouldSkipName,
   gitArgs, DISCOVER_LIMITS, GIT_DIR_REL, GIT_SKIP_RE, sanitizeGitConfig,
 } from '../../utils/backupDiscover.js'
 
-import {readBackupManifest, BACKUP_MANIFEST_VERSION as MANIFEST_VERSION} from '../../utils/backupManifest.js'
+import {readBackupManifest, BACKUP_MANIFEST_VERSION as MANIFEST_VERSION, isSafePluginName} from '../../utils/backupManifest.js'
 import {readProxySettings} from '../../utils/githubProxy.js'
 import {prepareBatchDeps} from '../../utils/pluginInstallFlow.js'
 import {decodeUploadName} from '../../utils/uploadName.js'
@@ -735,7 +735,7 @@ export default class BackupService extends Service {
     const wanted = new Set(plugins)
     for (const [name, raw] of Object.entries(value)) {
       const url = sanitizeRemote(raw)
-      if (PLUGIN_NAME_RE.test(name) && wanted.has(name) && url) out.set(name, url)
+      if (isSafePluginName(name) && wanted.has(name) && url) out.set(name, url)
     }
     return out
   }
@@ -1239,7 +1239,7 @@ export default class BackupService extends Service {
    * @return {Promise<{ok: boolean, skipped?: boolean, reason?: string, source?: object}>}
    */
   async #clonePlugin(name, info, proxy = '', selectedUrl = '') {
-    if (!PLUGIN_NAME_RE.test(name)) return {ok: false, reason: '插件名不合法'}
+    if (!isSafePluginName(name)) return {ok: false, reason: '插件名不合法'}
     if (!info) return {ok: false, reason: '备份包里没有这个插件'}
     const dir = path.join(this.root, 'plugins', name)
     if (fs.existsSync(dir)) {
@@ -1411,7 +1411,7 @@ export default class BackupService extends Service {
     const pluginsDir = path.join(this.root, 'plugins')
     try {
       for (const it of fs.readdirSync(pluginsDir, {withFileTypes: true})) {
-        if (!it.isDirectory() || !PLUGIN_NAME_RE.test(it.name)) continue
+        if (!it.isDirectory() || !isSafePluginName(it.name)) continue
         targets.push({from: it.name, dir: path.join(pluginsDir, it.name)})
       }
     } catch {
@@ -1781,7 +1781,7 @@ function baseOfTarget(target) {
   if (!t || t === 'root') return ''
   if (t.startsWith('plugin:')) {
     const name = t.slice('plugin:'.length)
-    return PLUGIN_NAME_RE.test(name) ? `plugins/${name}` : ''
+    return isSafePluginName(name) ? `plugins/${name}` : ''
   }
   return ''
 }

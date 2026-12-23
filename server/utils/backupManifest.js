@@ -2,7 +2,22 @@ import {isManaged} from './managedStorage.js'
 import {readEntries, readEntryBuffer} from './zip.js'
 
 export const BACKUP_MANIFEST_VERSION = 1
-const NAME_RE = /^[\w.-]+$/
+
+/**
+ * 备份清单里的插件目录名（`plugin:<name>` 的 target / `manifest.plugins[].name`）。
+ *
+ * 以前用的是只认 ASCII 的 `^[\w.-]+$`，可插件目录名可以是中文、带空格，甚至混进零宽
+ * 字符（TRSS 实测就有一个 `monitor-plugin\u200b`）。扫描能列出来、文件也全打完了，最后却
+ * 在清单自检时被自己拒掉，报「备份清单存在非法、重复条目或路径」。
+ *
+ * 这里只挡真正会破坏路径的东西：路径分隔符、NUL / 控制字符，以及 `.`、`..`。
+ */
+export function isSafePluginName(value) {
+  if (typeof value !== 'string' || !value || value.length > 255) return false
+  if (value === '.' || value === '..') return false
+  return !/[\/\\\x00-\x1f\x7f]/u.test(value)
+}
+
 function validPath(value, {dot = false} = {}) {
   if (typeof value !== 'string' || !value || value.length > 8192 || /[\x00-\x1f\\]/u.test(value) || value.startsWith('/') || /^[a-zA-Z]:/.test(value)) return false
   if (value === '.') return dot
@@ -16,7 +31,7 @@ function validateManifest(manifest, archiveEntries) {
     const target = entry?.target
     const name = typeof target === 'string' && target.startsWith('plugin:') ? target.slice(7) : ''
     if (!entry || typeof entry.key !== 'string' || !entry.key || keys.has(entry.key)
-      || (target !== 'root' && (!name || !NAME_RE.test(name) || name === '.' || name === '..'))
+      || (target !== 'root' && !isSafePluginName(name))
       || !validPath(entry.rel, {dot: target !== 'root'})
       || (entry.paths != null && (!Array.isArray(entry.paths) || !entry.paths.length || !entry.paths.every(p => validPath(p, {dot: target !== 'root'}))))) {
       throw new Error('备份清单存在非法、重复条目或路径')
@@ -25,7 +40,7 @@ function validateManifest(manifest, archiveEntries) {
   }
   const plugins = new Set()
   for (const plugin of manifest.plugins) {
-    if (!plugin || typeof plugin.name !== 'string' || !NAME_RE.test(plugin.name) || ['.', '..'].includes(plugin.name) || plugins.has(plugin.name)) throw new Error('备份清单插件名不合法或重复')
+    if (!plugin || !isSafePluginName(plugin.name) || plugins.has(plugin.name)) throw new Error('备份清单插件名不合法或重复')
     plugins.add(plugin.name)
   }
   const normalized = new Set()

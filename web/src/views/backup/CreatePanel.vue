@@ -2,10 +2,11 @@
 /**
  * 新建备份。
  *
- * 「只选推荐」按搬家策略选择 Bot 根的 data/config/resources，以及每个插件的 config。
- * 仓库自带的代码默认不打包；插件的 clone 地址从 `.git` 读取并脱敏后写进清单，还原时按候选
- * 地址重新 clone。`.git` 自己是一条独立条目（默认不勾）—— 想离线整份搬走就得勾上它，
- * 否则还原出来的插件目录不是仓库，更新功能对它失效。
+ * 默认全选：Bot 本体和每个插件的全部条目都进包（node_modules / logs / temp 由后端扫描时排除）。
+ * 「只选推荐」是一套小包搬家策略：Bot 根只取 data/config/resources，插件只取 config ——
+ * 仓库自带的代码不进包，插件的 clone 地址从 `.git` 读取并脱敏后写进清单，还原时按候选地址
+ * 重新 clone。`.git` 自己是一条独立条目，勾上它才算把插件整份离线带走，否则还原出来的
+ * 插件目录不是仓库，更新功能对它失效。
  */
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
@@ -72,11 +73,12 @@ async function load(force = false) {
   try {
     const data = await apiBackupScan(force)
     scan.value = data
-    // 首次进来按推荐项预勾，用户改过之后刷新就不再覆盖他的选择
+    // 首次进来默认全选：备份就该把东西都带上；想省体积再点「只选推荐」或手动取消。
+    // 用户改过之后刷新就不再覆盖他的选择。
     if (!picked.value.length) {
       picked.value = [
-        ...data.root.entries.filter((e) => e.recommended).map((e) => e.key),
-        ...data.plugins.flatMap((p) => p.entries.filter((e) => e.recommended).map((e) => e.key)),
+        ...data.root.entries.map((e) => e.key),
+        ...data.plugins.flatMap((p) => p.entries.map((e) => e.key)),
       ]
     }
   } catch {
@@ -113,24 +115,23 @@ onMounted(async () => {
   <div class="g-bk-create">
     <div class="g-bk-tip">
       <p>
-        <b>只选推荐</b>是一套搬家默认值：Bot 本体完整选择 <code>data/</code>、
-        <code>config/</code>、<code>resources/</code>；插件只选择 <code>config/</code>。
-        根配置里的主人、渲染路径、服务地址和锅巴登录字段还原时会保持新机器原样。
+        <b>默认全选</b>：Bot 本体和每个插件的全部条目都会进包，搬家时最省心。
+        <code>node_modules</code>、<code>logs</code>、<code>temp</code> 这类缓存扫描时已排除。
       </p>
       <p>
-        插件代码默认不进包：扫描会从每个 <code>.git</code> 读取并脱敏全部 HTTP(S) remote，
-        还原时逐个尝试 clone，再盖上配置。
+        想打个小包可以点 <b>只选推荐</b>：Bot 本体只选 <code>data/</code>、<code>config/</code>、
+        <code>resources/</code>，插件只选 <code>config/</code>；插件代码不进包——扫描会从每个
+        <code>.git</code> 读取并脱敏全部 HTTP(S) remote，还原时逐个尝试 clone，再盖上配置。
       </p>
       <p>
-        想离线搬家就把插件整组勾满，其中 <b><code>.git</code> 这一条必须勾上</b>：少了它，
-        还原出来的目录只有代码不是仓库，插件再也没法更新。它的体积不小（大插件的
-        <code>.git</code> 能有几百 MB），所以默认不勾，勾之前先看一眼列表里的数字。
+        插件整组勾满（含 <b><code>.git</code></b>）就是整个插件带走，还原时不用联网 clone；
+        少勾 <code>.git</code> 的话还原出来只有代码不是仓库，插件再也没法更新。它的体积不小
+        （大插件的 <code>.git</code> 能有几百 MB），勾之前先看一眼列表里的数字。
         <code>.git/config</code> 里的账号密码会在打包时自动摘掉，还原后 push 需要重新填凭证。
       </p>
       <p>
-        <code>node_modules</code>、<code>logs</code>、<code>temp</code>
-        一律不进包；其它文件都保留在列表中，可按需手动选择。备份包存在服务器
-        <code>data/guoba/backups/</code>。
+        根配置里的主人、渲染路径、服务地址和锅巴登录字段还原时会保持新机器原样；
+        其它文件都保留在列表中，可按需手动选择。备份包存在服务器 <code>data/guoba/backups/</code>。
       </p>
     </div>
 

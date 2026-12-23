@@ -30,6 +30,22 @@ export const PNPM = 'pnpm'
  */
 export const NEED_SHELL = process.platform === 'win32'
 
+/**
+ * 备份还原要按插件目录名装依赖时用的检查。
+ *
+ * 不能再按 {@link PLUGIN_NAME_RE} 只认 ASCII —— 真实目录名可以是中文，甚至带零宽字符
+ * （TRSS 实测就有一个 `monitor-plugin\u200b`）。但名字会进 `pnpm --filter ./plugins/<name>`，
+ * 所以仍然挡住路径分隔符、控制字符和 `.` / `..`；Windows 那边过 shell，再挡一层会变成
+ * shell 语法的字符（含空白，宁可不装依赖也不拼坏命令行）。
+ */
+export function isSafePluginDepsName(name) {
+  if (typeof name !== 'string' || !name || name.length > 255 || name === '.' || name === '..') return false
+  if (name.startsWith('-')) return false
+  if (/[\/\\\x00-\x1f\x7f]/.test(name)) return false
+  if (NEED_SHELL && /[\s"&|<>^%!()]/.test(name)) return false
+  return true
+}
+
 /** `lodash@4` / `@scope/pkg@1` → 包名部分，用来判断 README 里的包是不是已经声明过了 */
 export function packageBaseName(spec) {
   const s = String(spec || '')
@@ -56,7 +72,7 @@ export function packageBaseName(spec) {
  */
 export async function installPluginDeps(root, name, {spawnLogged, log, deferInstall = false}) {
   const out = {name, ran: false, ok: true, reason: '', readme: {accepted: [], rejected: []}}
-  if (!PLUGIN_NAME_RE.test(name)) return {...out, ok: false, reason: '插件名不合法'}
+  if (!isSafePluginDepsName(name)) return {...out, ok: false, reason: '插件名不合法'}
   const dir = path.join(root, 'plugins', name)
   const pkgFile = path.join(dir, 'package.json')
   let pkg = null
