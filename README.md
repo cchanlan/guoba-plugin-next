@@ -57,7 +57,7 @@ pnpm install --filter=guoba-plugin
 如果云崽使用 npm 或 cnpm：
 
 ```bash
-npm install express multer jsonwebtoken
+npm install express multer jsonwebtoken acorn@8
 ```
 
 依赖安装完成后重启云崽，控制台会显示面板地址。
