@@ -41,24 +41,18 @@ const INTERVAL = 1000
 /** 页面上最多留多少行，超了从头砍，浏览器渲染吃不住太多 DOM */
 const MAX_KEEP = 3000
 
-/*
- * 取值范围跟宿主「日志等级」配置一致（trace / debug / info / warn / error / fatal / mark / off），
- * 避免面板里能配的级别在运行日志里筛不了。
- */
-const LEVELS = [
-  { value: 'all', label: '全部' },
-  { value: 'trace', label: 'Trace 以上' },
-  { value: 'debug', label: 'Debug 以上' },
-  { value: 'info', label: 'Info 以上' },
-  { value: 'warn', label: 'Warn 以上' },
-  { value: 'error', label: 'Error 以上' },
-  { value: 'fatal', label: 'Fatal 以上' },
-  { value: 'mark', label: 'Mark 以上' },
-  { value: 'off', label: '不显示（Off）' },
-]
-
 const lines = ref<LogLine[]>([])
 const status = ref<LogStatus | null>(null)
+// 配置和筛选共用宿主返回的顺序；旧后端或状态接口不可用时保留原来的选项。
+const levels = computed(() => {
+  const options = status.value?.levels ?? ['Trace', 'Debug', 'Info', 'Warn', 'Error', 'Fatal', 'Mark', 'Off']
+    .map(label => ({ value: label.toLowerCase(), label }))
+  return [
+    { value: 'all', label: '全部' },
+    ...options.map(({ value, label }) => ({ value, label: value === 'off' ? '不显示（Off）' : `${label} 以上` })),
+  ]
+})
+
 const level = ref('all')
 const keyword = ref('')
 /** 自动滚到底，用户往上翻的时候自动关掉 */
@@ -378,7 +372,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="g-log-bar">
-      <Select v-model:value="level" :options="LEVELS" style="width: 130px" size="small" />
+      <Select v-model:value="level" :options="levels" style="width: 148px" size="small" />
       <Input
         v-model:value="keyword"
         placeholder="过滤关键字"
@@ -424,7 +418,7 @@ onBeforeUnmount(() => {
       <template v-else>
         <div v-for="line in lines" :key="line.seq" class="g-log-line" :class="`is-${line.level}`">
           <span class="g-log-time">{{ line.time }}</span>
-          <span class="g-log-level">{{ line.cont ? '' : line.level }}</span>
+          <span class="g-log-level">{{ line.cont ? '' : line.level === 'command' ? 'CMD' : line.level }}</span>
           <!-- 原始日志带颜色时按 ANSI 还原终端配色，否则按级别染色 -->
           <span class="g-log-text">
             <template v-if="line.ansi">
@@ -628,6 +622,10 @@ onBeforeUnmount(() => {
 
 .is-info .g-log-level {
   color: var(--g-ansi-green);
+}
+
+.is-command .g-log-level {
+  color: var(--g-ansi-cyan);
 }
 
 .is-mark .g-log-level {

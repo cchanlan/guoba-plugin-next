@@ -86,16 +86,25 @@ export async function sendWithTimeout(send, message, timeout = 20000) {
   }
 }
 
+// QQBot 回复次数已用完，不能再用同一事件补发文字。群聊返回 error 数组，频道还可能抛出 SDK 异常。
+function replyLimitReached(result) {
+  const errors = Array.isArray(result?.error) ? result.error : [result?.error]
+  return [result, ...errors].some(err => [err?.code, err?.retcode, err?.detail?.code, err?.data?.code]
+    .some(code => String(code) === '40034128'))
+}
+
 /** 已明确失败才降级；超时/void 不盲目重发，避免实际已送达时重复刷屏。 */
 export async function sendLogMessage(send, image, text, {timeout = 20000} = {}) {
   const normalized = normalizeLogImage(image)
   if (normalized) {
     try {
       const result = await sendWithTimeout(send, normalized, timeout)
+      if (replyLimitReached(result)) return {ok: false, fallback: false, limited: true}
       if (isSendSuccess(result)) return {ok: true, fallback: false}
       if (!explicitlyRejected(result)) return {ok: false, fallback: false, uncertain: true}
       logger.warn(`[Guoba] 日志图片发送被拒绝（code=${result?.retcode ?? result?.code ?? 'false'}），改发文字`)
     } catch (error) {
+      if (replyLimitReached(error)) return {ok: false, fallback: false, limited: true}
       if (error?.code === 'GUOBA_SEND_UNCONFIRMED') return {ok: false, fallback: false, uncertain: true}
       // 不打印携带完整图片字节的错误对象，防止发送日志又产生二进制乱码。
       logger.warn(`[Guoba] 日志图片发送失败，改发文字：${sliceLogText(formatLogDisplay(error?.stack || error?.message || error), 1000)}`)

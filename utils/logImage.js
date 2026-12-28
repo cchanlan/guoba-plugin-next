@@ -34,6 +34,7 @@ const LEVEL_TAGS = {
   trace: 'TRAC',
   debug: 'DEBU',
   info: 'INFO',
+  command: 'CMD',
   warn: 'WARN',
   error: 'ERRO',
   fatal: 'FATA',

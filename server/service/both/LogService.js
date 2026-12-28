@@ -4,7 +4,7 @@ import {StringDecoder} from 'string_decoder'
 import {randomBytes} from 'crypto'
 import {formatLogDisplay, sliceLogText} from '../../../utils/logText.js'
 import {Service, GuobaError} from '#guoba.framework'
-import {hostName} from '#guoba.adapter'
+import {logOrder, logOptions} from '../../utils/hostLog.js'
 import {_paths, cfg} from '#guoba.platform'
 import {
   formatLogText,
@@ -81,50 +81,26 @@ const SGR_RE = /^\x1B\[[0-9;]*m$/
  * 并成一个条目，再撞上 MAX_ROWS_PER_ITEM 的截断 —— 看着就像日志丢了。
  *
  * - 云崽 / log4js：`[05:14:05.733][INFO] [来源] 正文`（pattern `[%d{hh:mm:ss.SSS}][%4.4p]%m`）
- * - JiuLi：`05:14:05.733 INFO  [  JiuLi  ] 正文`（见 lib/core/log.js，级别是完整名字并补齐 5 位）
+ * - JiuLi：`05:14:05.733 INFO  [  JiuLi  ] 正文`（见 lib/core/log.js，等级补齐 5 位，Command 缩写为 CMD）
  */
 const HEAD_PATTERNS = [
   /^\[(\d{2}:\d{2}:\d{2}(?:\.\d{3})?)]\[([A-Za-z]+)\s*]/,
-  /^(\d{2}:\d{2}:\d{2}(?:\.\d{3})?)\s+([A-Za-z]{3,5})\s/,
+  /^(\d{2}:\d{2}:\d{2}(?:\.\d{3})?)\s+([A-Za-z]{3,7})\s/,
 ]
-/** `%4.4p` 把级别截成 4 个字符，这里还原回完整名字 */
-const LEVELS = {
-  TRAC: 'trace',
-  DEBU: 'debug',
-  INFO: 'info',
-  WARN: 'warn',
-  ERRO: 'error',
-  FATA: 'fatal',
-  MARK: 'mark',
-}
+// log4js 用 %4.4p，JiuLi 的终端和日志文件都用 CMD。只认完整的已知标签，
+// 避免把带时间的 GET 或 INFOxxx 等正文误判成新日志。
+const LEVELS = new Map([
+  ['TRAC', 'trace'], ['DEBU', 'debug'], ['ERRO', 'error'], ['FATA', 'fatal'],
+  ['CMD', 'command'], ['COMM', 'command'],
+  ...['trace', 'debug', 'info', 'command', 'mark', 'warn', 'error', 'fatal'].map(v => [v.toUpperCase(), v]),
+])
 
-/**
- * 级别从低到高的顺序，跟着宿主的日志实现走。
- *
- * - log4js（Miao / TRSS）：mark 是最高级（云崽用它打启动信息），任何非 Off 的筛选都含它。
- * - JiuLi：`lib/core/log.js` 的 LEVEL_RANK 是
- *   trace < debug < info < mark < warn < error < fatal < off，mark 夹在 info 和 warn 之间。
- *   按 log4js 的顺序筛，JiuLi 的 mark 会被当成最高级 ——「只看错误」混进 mark、选 mark 又不筛。
- */
-const LEVEL_ORDER_LOG4JS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'mark']
-const LEVEL_ORDER_JIULI = ['trace', 'debug', 'info', 'mark', 'warn', 'error', 'fatal']
-const LEVEL_ORDER = hostName === 'jiuli' ? LEVEL_ORDER_JIULI : LEVEL_ORDER_LOG4JS
-
-/**
- * 试着从句首抠出「时间 + 级别」。
- *
- * 级别必须是 {@link LEVELS} 里认识的名字：`05:14:05.733 GET /api` 这种正文开头恰好
- * 长得像时间的行（HTTP 日志之类）不能被误认成一条新日志，否则级别会被猜错、正文还会
- * 丢掉一截。两级式的时间戳只在云崽上试完才轮到。
- *
- * @return {{time: string, level: string, length: number} | null}
- */
 function matchHead(text) {
   for (const re of HEAD_PATTERNS) {
     const m = re.exec(text)
     if (!m) continue
-    const level = m[2]
-    if (!LEVELS[level.toUpperCase().slice(0, 4)]) continue
+    const level = LEVELS.get(m[2].toUpperCase())
+    if (!level) continue
     return {time: m[1], level, length: m[0].length}
   }
   return null
@@ -335,7 +311,7 @@ export default class LogService extends Service {
     let skip = 0
     if (head) {
       time = head.time
-      level = LEVELS[head.level.toUpperCase().slice(0, 4)] || 'info'
+      level = head.level
       skip = head.length
       text = text.slice(skip)
       this.#lastLevel[key] = level
@@ -400,7 +376,7 @@ export default class LogService extends Service {
       // pm2 注入的 stdout / stderr 日志路径，全量；Windows 和 Linux 都认这两个变量
       process.env.pm_out_log_path,
       process.env.pm_err_log_path,
-      // JiuLi 的全量日志：mark / warn 才写 command，info 及以下只在 jiuli.* 里
+      // JiuLi 的全量日志：command / mark / warn 才写 command，info 及以下只在 jiuli.* 里
       path.join(_paths.root, 'logs', `jiuli.${today()}.log`),
       // log4js 的 dateFile，当天那份没压缩（只有 warn 以上）
       path.join(_paths.root, 'logs', `command.${today()}.log`),
@@ -468,9 +444,9 @@ export default class LogService extends Service {
     if (!key || key === 'all') return null
     // Off 在 log4js / JiuLi 里都是「关掉日志」，筛选它时就该什么都不显示
     if (key === 'off') return new Set()
-    const idx = LEVEL_ORDER.indexOf(key)
+    const idx = logOrder.indexOf(key)
     if (idx < 0) return null
-    return new Set(LEVEL_ORDER.slice(idx))
+    return new Set(logOrder.slice(idx))
   }
 
   /** 清空缓冲。只清面板这边的显示，磁盘上的日志文件不动 */
@@ -521,6 +497,7 @@ export default class LogService extends Service {
     return {
       lines: this.#lines.length,
       max: MAX_LINES,
+      levels: logOptions,
       cursor: this.#seq - 1,
       instance: this.#instance,
       attached: this.#attached,

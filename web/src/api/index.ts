@@ -580,7 +580,7 @@ export const apiRemoveStorePage = (id: string) =>
 /* -------- 运行日志 -------- */
 
 /** 日志级别，与 log4js 一致 */
-export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'mark'
+export type LogLevel = 'trace' | 'debug' | 'info' | 'command' | 'warn' | 'error' | 'fatal' | 'mark'
 
 export interface LogLine {
   /** 单调递增，前端拿它当增量游标 */
@@ -608,6 +608,7 @@ export interface LogTail {
 }
 
 export interface LogStatus {
+  levels?: { value: string; label: string }[]
   lines: number
   max: number
   cursor: number

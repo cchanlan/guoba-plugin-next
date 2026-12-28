@@ -79,7 +79,8 @@ export class GuobaLog extends plugin {
     const title = isError ? '锅巴错误日志' : '锅巴日志'
     const res = await renderLogImage(items, {title})
     const outcome = await sendLogMessage(payload => this.reply(payload), res?.image, formatLogText(items))
-    if (!outcome.ok) logger.warn(outcome.uncertain ? '[Guoba] 日志发送结果未确认' : '[Guoba] 图片和文字日志均发送失败')
+    if (outcome.limited) logger.warn('[Guoba] 本次回复次数已用完，未补发文字日志')
+    else if (!outcome.ok) logger.warn(outcome.uncertain ? '[Guoba] 日志发送结果未确认' : '[Guoba] 日志发送失败')
     return true
   }
 }

@@ -1,6 +1,8 @@
 // todo adapter
 import fs from 'fs'
 import path from 'path'
+import {botExtras, groupExtras, inviteExtras, perfCards, perfData, perfFile} from './jiuliConfig.js'
+import {isJiuLi, logOptions, logOrder} from '../../../../utils/hostLog.js'
 import loader from '../../../../../../../lib/plugins/loader.js'
 import {hasGenshin, hasPlugin, isTRSS} from '#guoba.adapter'
 import {_paths} from '#guoba.platform'
@@ -404,7 +406,14 @@ function qqbotConfig() {
  *    不补的话面板上那几个开关会渲染成空/关，用户一保存就把默认值（比如
  *    `autoRecordMessage: true`）写成 `false`，等于误关掉消息记录。
  */
-export function normalizeConfigData(action, key, data) {
+export function normalizeConfigData(action, key, data, current) {
+  if (key === 'system.jiuli') return perfData(action, data, current)
+  // 保存日志等级等单项时，不要顺手把旧配置里从未设置过的默认值固定下来。
+  if (action === 'set' && isJiuLi && data && (key === 'system.bot' || key === 'system.other')) {
+    for (const {field, defaultValue} of key === 'system.bot' ? botExtras : inviteExtras) {
+      if (current?.[field] === undefined && data[field] === defaultValue) delete data[field]
+    }
+  }
   if (action !== 'get' || key !== qqbotPluginKey) return data
   if (!data || Array.isArray(data)) return data
 
@@ -445,23 +454,18 @@ const baseConfig = {
         {
           field: 'log_level',
           label: '日志等级',
-          bottomHelpMessage: '日志输出等级。Mark时只显示执行命令，不显示聊天记录',
+          bottomHelpMessage: logOrder.includes('command')
+            ? 'Command 只记录命中的指令和 Mark 及以上日志，不记录普通聊天。'
+            : isJiuLi ? '只输出所选等级及以上的日志。' : '日志输出等级。Mark时只显示执行命令，不显示聊天记录',
           component: 'Select',
           componentProps: {
-            options: [
-              {label: 'Trace', value: 'trace'},
-              {label: 'Debug', value: 'debug'},
-              {label: 'Info', value: 'info'},
-              {label: 'Warn', value: 'warn'},
-              {label: 'Fatal', value: 'fatal'},
-              {label: 'Mark', value: 'mark'},
-              {label: 'Error', value: 'error'},
-              {label: 'Off', value: 'off'},
-            ],
+            options: logOptions,
             placeholder: '请选择日志等级',
           },
         },
+        ...botExtras.filter(item => item.field.startsWith('log_')),
         ...(CfgAdapter['baseConfig'].bot ?? []),
+        ...botExtras.filter(item => !item.field.startsWith('log_')),
         {
           field: 'online_msg_exp',
           label: '推送帮助冷却',
@@ -511,6 +515,7 @@ const baseConfig = {
       ],
 
     },
+    ...perfCards,
     ...serverCards(),
     {
       key: 'system.redis',
@@ -610,6 +615,7 @@ const groupConfig = () => {
         promptProps: addGroupPromptProps,
         schemas: [
           ...(CfgAdapter['groupConfig'].group ?? []),
+          ...groupExtras,
           {
             field: 'addPrivate',
             label: '私聊添加',
@@ -804,6 +810,7 @@ const otherConfig = {
             unCheckedValue: 0,
           },
         },
+        ...inviteExtras,
         {
           field: 'autoQuit',
           label: '退群人数',
@@ -862,6 +869,7 @@ export function getConfigTabs() {
 
 export const configFile = {
   'system.bot': '/config/config/bot.yaml',
+  ...(perfCards.length ? {'system.jiuli': perfFile} : {}),
   'system.qq': '/config/config/qq.yaml',
   'system.group': '/config/config/group.yaml',
   'system.redis': '/config/config/redis.yaml',

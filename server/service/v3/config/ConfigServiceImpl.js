@@ -2,7 +2,7 @@ import lodash from 'lodash'
 import path from 'node:path'
 import {_paths} from '#guoba.platform'
 import {groupConfigForDisplay} from '../../../utils/groupConfigExamples.js'
-import {YamlReader} from "#guoba.framework"
+import {GuobaError, YamlReader} from "#guoba.framework"
 import {isTRSS} from '#guoba.adapter'
 
 // 创建可使用相对路径的import方法
@@ -44,10 +44,12 @@ export default class ConfigServiceImpl extends IConfigService {
 
   async setConfigData(key, data) {
     data = this.handleConfigData('set', key, data)
-    getConfigReader(key, configFile).setData(data)
+    const reader = getConfigReader(key, configFile)
+    reader.setData(normalizeConfigData('set', key, data, reader.jsonData))
   }
 
   async removeCardForm(formKey, cardKey) {
+    if (cardKey === 'system.jiuli') throw new GuobaError('插件加载设置不支持删除')
     getConfigReader(cardKey, configFile).deleteKey(formKey)
   }
 
