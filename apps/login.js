@@ -235,8 +235,8 @@ export class GuobaLogin extends plugin {
       || (!this.e.isPrivate && (this.e.group_id != null || this.e.guild_id != null))
     const platformStyle = !!this.e.platform
 
-    // 群聊与频道只向发指令的主人私发，即使旧配置允许群发也不公开地址。
-    if (inGroup) {
+    // 只有明确开启群聊登录才公开地址；关闭时只私发给触发者。
+    if (inGroup && cfg.get('base.loginInGroup') !== true) {
       let sent = 0
       try {
         let privateMessages
@@ -261,6 +261,11 @@ export class GuobaLogin extends plugin {
       logger.mark('[Guoba] 面板地址未能私聊送达，已写入后台日志')
       for (const item of message) console.log(item)
       return this.reply('未确认私聊送达，请私聊发送“#锅巴登录”，或在后台日志查看。')
+    }
+
+    // 官bot 群聊和频道只用一次被动回复，保留原事件上下文。
+    if (inGroup && platformStyle) {
+      return this.reply([loginNotice, ...message].filter(Boolean).join('\n'))
     }
 
     // 官bot 私聊不支持转发消息，沿用分条回复。

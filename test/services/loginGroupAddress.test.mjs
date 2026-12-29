@@ -144,9 +144,9 @@ test('私聊发送失败时，地址只留后台日志，群里不给地址', as
   }
 })
 
-test('旧群发开关开启时，群聊和频道仍只私发给触发者', async t => {
-  const {state, e} = setup(t, {platform: 'QQ-group', isGroup: true, loginInGroup: true})
-  const {GuobaLogin} = await import('../../apps/login.js?group-address-allow')
+test('未配置群发开关时，群聊和频道只私发给触发者', async t => {
+  const {state, e} = setup(t, {platform: 'QQ-group', isGroup: true})
+  const {GuobaLogin} = await import('../../apps/login.js?group-address-default')
   const p = new GuobaLogin(e)
   p.e = e
   for (const event of [
@@ -161,6 +161,31 @@ test('旧群发开关开启时，群聊和频道仍只私发给触发者', async
   assert.equal(state.privateSends.length, 2)
   assert.equal(state.replies.length, 2)
   for (const reply of state.replies) assertNoAddress(reply)
+})
+
+test('开启群聊登录时，普通群直接回复合并转发，不另发私信', async t => {
+  const {state, e} = setup(t, {isGroup: true, loginInGroup: true})
+  const {GuobaLogin} = await import('../../apps/login.js?group-address-public')
+  const p = new GuobaLogin(e)
+  p.e = e
+  await p.login()
+  assert.equal(state.privateSends.length, 0)
+  assert.ok(state.replies[1].forward.includes(LOCAL))
+})
+
+test('开启群聊登录时，官bot 每个群聊或频道事件只回复一次，不另发私信', async t => {
+  const {state, e} = setup(t, {platform: 'QQ-group', isGroup: true, loginInGroup: true})
+  const {GuobaLogin} = await import('../../apps/login.js?group-address-public-qqbot')
+  const p = new GuobaLogin(e)
+  p.e = e
+  await p.login()
+  Object.assign(e, {isGroup: false, message_type: 'guild', platform: 'guild-channel'})
+  await p.login()
+  assert.equal(state.privateSends.length, 0)
+  assert.equal(state.replies.length, 2)
+  for (const reply of state.replies) {
+    for (const address of [LOCAL, REMOTE, CUSTOM]) assert.ok(reply.includes(address))
+  }
 })
 
 test('非主人无法触发，主人私聊仍直接回复合并转发', async t => {

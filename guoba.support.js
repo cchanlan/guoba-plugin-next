@@ -51,6 +51,12 @@ export function supportGuoba () {
           component: 'SOFT_GROUP_BEGIN'
         },
         {
+          field: 'base.loginInGroup',
+          label: '允许群聊登录',
+          bottomHelpMessage: '开启后，主人发送 `#锅巴登录` 时会在群聊或频道公开面板地址。关闭时只私发给触发指令的主人。',
+          component: 'Switch'
+        },
+        {
           field: 'base.onlyCustomAddress',
           label: '仅发送自定义地址',
           bottomHelpMessage: '`#锅巴登录`仅发送自定义地址,不发送内网外网地址',
