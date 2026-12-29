@@ -51,15 +51,6 @@ export function supportGuoba () {
           component: 'SOFT_GROUP_BEGIN'
         },
         {
-          field: 'base.loginInGroup',
-          label: '允许群聊登录',
-          bottomHelpMessage: '允许在群聊里使用`#锅巴登录`，有一定风险，酌情开启',
-          // 【组件类型】，可参考
-          // https://doc.vvbin.cn/components/introduction.html
-          // https://3x.antdv.com/components/overview-cn/
-          component: 'Switch'
-        },
-        {
           field: 'base.onlyCustomAddress',
           label: '仅发送自定义地址',
           bottomHelpMessage: '`#锅巴登录`仅发送自定义地址,不发送内网外网地址',

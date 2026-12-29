@@ -121,14 +121,18 @@ export async function sendToMaster(msg, all = true, idx = 0) {
  *
  * 登录验证码这类消息只该被触发者本人看到，发给所有主人等于把验证码摊给全群管理员。
  * 优先发给 target（最近在聊天里请求登录的账号），不可用时按顺序选真实主人。
- * 敏感消息一旦尝试投递就不再换人。
+ * onlyTarget 不加载候选主人，目标离线也不换人；sensitive 仅在开始投递后停止重试。
  *
  * @param messages 消息列表，逐条发送（方便手机端长按复制）
  * @param target 指定的主人身份 {botId, userId}，可为空
- * @param options {{sensitive?: boolean, combineQQBot?: boolean}} 私聊发送选项
+ * @param options {{onlyTarget?: boolean, sensitive?: boolean, combineQQBot?: boolean}} 私聊发送选项
  * @return {Promise<number>} 完整发送的消息条数，未确认返回 0
  */
 export async function sendToOneMaster(messages, target = null, options = {}) {
+  if (options.onlyTarget) {
+    if (!target?.userId || !String(target.userId).trim()) return 0
+    return sendPrivateBatch([target], messages, options)
+  }
   const candidates = []
   if (target?.userId) {
     candidates.push({botId: target.botId ?? null, userId: target.userId})
@@ -253,10 +257,14 @@ async function replyPrivate(master, msg, options) {
 
 /** 同一批消息只选一次好友，按实际投递的账号决定是否合并。 */
 async function sendPrivateMessages({botId, userId}, messages, options = {}) {
-  // 数字 QQ 转 number（部分适配器只认 number），官bot 的 `appid:openid` 保持字符串
-  userId = Number(userId) || userId
   try {
-    const bot = botId == null ? Bot : (Bot.bots?.[botId] ?? Bot[botId])
+    // 单账号宿主可能只在 Bot 本身提供 pickFriend，不能为离线账号改选其他 Bot。
+    const bot = botId == null ? Bot : (Bot.bots?.[botId] ?? Bot[botId]
+      ?? (!Array.isArray(Bot.uin) && String(Bot.uin) === String(botId) ? Bot : null))
+    // 普通 QQ 号按协议转数字，官机 OpenID、带前导零和超长标识保留原值。
+    if (!isQQBot(bot) && /^[1-9]\d*$/.test(userId) && Number.isSafeInteger(Number(userId))) {
+      userId = Number(userId)
+    }
     if (typeof bot?.pickFriend !== 'function') {
       // 不走 Bot.sendFriendMsg：账号离线时它会挂起等待上线（默认5分钟）。
       logger.mark(`[Guoba] Bot(${botId}) 不在线，跳过给主人(${userId})发消息`)

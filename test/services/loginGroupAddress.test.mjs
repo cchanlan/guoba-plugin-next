@@ -74,7 +74,7 @@ function assertNoAddress(text) {
   for (const url of [LOCAL, REMOTE, CUSTOM]) assert.ok(!String(text).includes(url), `群里出现了地址 ${url}`)
 }
 
-test('官bot 群聊登录：完整内容合成一条私信，群里只提示去后台查看', async t => {
+test('官bot 群聊登录：完整内容合成一条私信，群里只回提示', async t => {
   const {state, e} = setup(t, {platform: 'QQ-group', isGroup: true, loginInGroup: false})
   const {GuobaLogin} = await import('../../apps/login.js?group-address-qqbot')
   const p = new GuobaLogin(e)
@@ -83,6 +83,7 @@ test('官bot 群聊登录：完整内容合成一条私信，群里只提示去�
   assert.equal(state.privateSends.length, 1)
   const [{msg, target, options}] = state.privateSends
   assert.deepEqual(target, {botId: '2854196306', userId: '2606138772'})
+  assert.equal(options.onlyTarget, true)
   assert.equal(options.combineQQBot, true)
   assert.equal(msg.length, 1)
   assert.ok(String(msg[0]).includes(LOCAL), '私聊里应带上地址')
@@ -100,6 +101,7 @@ test('普通协议群聊登录：按私聊样式发送提示和合并转发，�
   assert.equal(state.privateSends.length, 1)
   const [{msg, target, options}] = state.privateSends
   assert.deepEqual(target, {botId: '2854196306', userId: '2606138772'})
+  assert.equal(options.onlyTarget, true)
   assert.equal(options.combineQQBot, false)
   assert.equal(msg.length, 2)
   assert.equal(msg[0], '当前已启用用户名密码登录，请使用以下地址打开面板：')
@@ -142,12 +144,35 @@ test('私聊发送失败时，地址只留后台日志，群里不给地址', as
   }
 })
 
-test('主人显式允许群聊登录时，官bot 群聊仍可按原逻辑发送', async t => {
+test('旧群发开关开启时，群聊和频道仍只私发给触发者', async t => {
   const {state, e} = setup(t, {platform: 'QQ-group', isGroup: true, loginInGroup: true})
   const {GuobaLogin} = await import('../../apps/login.js?group-address-allow')
   const p = new GuobaLogin(e)
   p.e = e
+  for (const event of [
+    {isGroup: true, message_type: 'group', user_id: '100:group-openid'},
+    {isGroup: false, message_type: 'guild', user_id: 'qg_00123456789123456789'},
+  ]) {
+    Object.assign(e, event)
+    await p.login()
+    assert.equal(state.privateSends.at(-1).target.userId, event.user_id)
+    assert.equal(state.privateSends.at(-1).options.onlyTarget, true)
+  }
+  assert.equal(state.privateSends.length, 2)
+  assert.equal(state.replies.length, 2)
+  for (const reply of state.replies) assertNoAddress(reply)
+})
+
+test('非主人无法触发，主人私聊仍直接回复合并转发', async t => {
+  const {state, e} = setup(t, {isGroup: true, loginInGroup: true})
+  const {GuobaLogin} = await import('../../apps/login.js?group-address-permission')
+  const p = new GuobaLogin(e)
+  p.e = e
+  e.isMaster = false
+  assert.equal(await p.login(), false)
+  assert.equal(state.replies.length, 0)
+  Object.assign(e, {isMaster: true, isGroup: false, isPrivate: true})
   await p.login()
-  assert.ok(state.replies.some(i => String(i).includes(LOCAL)))
-  assert.ok(state.replies.includes('[请在后台查看地址]'))
+  assert.equal(state.privateSends.length, 0)
+  assert.ok(state.replies[1].forward.includes(LOCAL))
 })

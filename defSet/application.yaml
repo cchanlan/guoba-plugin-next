@@ -5,8 +5,6 @@ base:
   guide: true
   # 是否要自动检查更新
   checkUpdate: true
-  # 是否允许群聊登录
-  loginInGroup: false
   # 是否只发送自定义地址
   onlyCustomAddress: false
   # 安装插件和备份还原共用的 GitHub 线路（插件配置 → GitHub 反代）

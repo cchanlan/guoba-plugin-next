@@ -231,15 +231,12 @@ export class GuobaLogin extends plugin {
       message.push('面板默认只允许局域网访问，需要从外网打开请发「#开启锅巴外网」。')
     }
 
-    const inGroup = !!this.e.isGroup
-    const allowGroup = !!cfg.get('base.loginInGroup')
-    // 官bot 等适配器的转发消息不好用，原来走单独的分条回复分支
-    const platformStyle = !!this.e?.platform
+    const inGroup = this.e.isGroup || ['group', 'guild'].includes(this.e.message_type)
+      || (!this.e.isPrivate && (this.e.group_id != null || this.e.guild_id != null))
+    const platformStyle = !!this.e.platform
 
-    // 群聊且未允许群聊登录：地址一律走私聊，绝不回在群里。
-    // 官bot 群消息里的 openid 不能直接私聊，sendToOneMaster 会按真实主人列表兜底；
-    // 仍然送不到时只把地址写进后台日志，群里只给一句提示。
-    if (inGroup && !allowGroup) {
+    // 群聊与频道只向发指令的主人私发，即使旧配置允许群发也不公开地址。
+    if (inGroup) {
       let sent = 0
       try {
         let privateMessages
@@ -254,24 +251,19 @@ export class GuobaLogin extends plugin {
         sent = await sendToOneMaster(privateMessages, {
           botId: this.e.self_id != null ? String(this.e.self_id) : null,
           userId: this.e.user_id,
-        }, {combineQQBot: platformStyle})
-      } catch (err) {
+        }, {onlyTarget: true, sensitive: true, combineQQBot: platformStyle})
+      } catch {
         logger.error('[Guoba] 面板地址私聊发送失败')
-        logger.error(err)
       }
       if (sent > 0) {
-        return this.reply(configured
-          ? '当前已启用用户名密码登录，面板地址已私聊发送给主人~'
-          : '地址已发送至主人的私信了~')
+        return this.reply('面板地址已私聊发给你啦~')
       }
       logger.mark('[Guoba] 面板地址未能私聊送达，已写入后台日志')
       for (const item of message) console.log(item)
-      return this.reply(platformStyle
-        ? '[请在后台查看地址]'
-        : '面板地址私聊发送失败，请主人私聊发送“#锅巴登录”，或在后台日志查看。')
+      return this.reply('未确认私聊送达，请私聊发送“#锅巴登录”，或在后台日志查看。')
     }
 
-    // 官bot 这类适配器发不了转发消息，逐条回复（走到这里说明主人已允许群聊登录）
+    // 官bot 私聊不支持转发消息，沿用分条回复。
     if (platformStyle) {
       message.push('[请在后台查看地址]')
       for (const item of message) {

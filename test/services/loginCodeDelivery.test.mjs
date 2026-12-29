@@ -170,6 +170,25 @@ test('登录私聊经过真实控制器、服务和发送工具，隔离宿主�
     assert.equal(calls.length, 1)
     assert.ok(!logs.join('\n').includes('fixture'))
   })
+  await t.test('群聊地址只发给触发者：离线、身份缺失、空回执和转发失败都不换主人', async () => {
+    const {sendToOneMaster} = await import('../../utils/common.js')
+    const send = (botId, userId) => sendToOneMaster(['提示', '地址'], {botId, userId},
+      {onlyTarget: true, sensitive: true, combineQQBot: true})
+    assert.equal(await send('offline', '12345'), 0)
+    assert.equal(await send('100', undefined), 0)
+    assert.deepEqual(calls, [])
+    respond = () => empty
+    assert.equal(await send('100', '100:other-openid'), 0)
+    assert.deepEqual(calls, [{userId: '100:other-openid', text: '提示\n地址'}])
+    calls.length = 0
+    respond = text => text === '提示' ? delivered : false
+    assert.equal(await send('200', '23456'), 0)
+    assert.deepEqual(calls.map(i => i.userId), [23456, 23456])
+    calls.length = 0
+    respond = () => delivered
+    assert.equal(await send('100', '00123456789123456789'), 1)
+    assert.deepEqual(calls.map(i => i.userId), ['00123456789123456789'])
+  })
   await t.test('只有 masterQQ 时按实际选中的好友识别 QQBot', async () => {
     BotConfig.master = {}
     BotConfig.masterQQ = [qqUser]
