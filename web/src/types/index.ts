@@ -12,8 +12,8 @@ export interface FormSchema {
   label?: string
   /** 组件名 */
   component?: string
-  /** 传给组件的 props */
-  componentProps?: Record<string, any>
+  /** 传给组件的 props；GCollapse/GSubForm 的子项位于 schemas */
+  componentProps?: Record<string, any> & { schemas?: FormSchema[] }
   /** 是否必填 */
   required?: boolean
   /** 校验规则（pattern 为字符串形式的正则） */

@@ -20,6 +20,8 @@ const props = defineProps<{
 const comp = computed(() => resolveComponent(props.schema.component))
 
 const isDivider = computed(() => props.schema.component === 'Divider')
+const isCollapse = computed(() => props.schema.component === 'GCollapse')
+const collapseSchemas = computed(() => props.schema.componentProps?.schemas ?? [])
 
 /** 分割线文案：短的当小标题（左色条），长的当说明区块（软底纹），空的只画一条线 */
 const dividerLabel = computed(() => (props.schema.label ?? '').trim())
@@ -100,8 +102,22 @@ function onLegacyChange(payload: any) {
 </script>
 
 <template>
+  <component
+    v-if="comp && isCollapse"
+    :is="comp"
+    :title="schema.label"
+    v-bind="componentProps"
+  >
+    <SchemaFormItem
+      v-for="(item, idx) in collapseSchemas"
+      :key="item.field ?? `c-${idx}`"
+      :schema="item"
+      :model="model"
+    />
+  </component>
+
   <!-- 分割线：空→细线；短标题→左色条小标题；长文案→柔和说明块 -->
-  <template v-if="isDivider">
+  <template v-else-if="isDivider">
     <div v-if="!dividerLabel" class="g-schema-hr" />
     <div v-else-if="dividerIsNote" class="g-schema-note">{{ dividerLabel }}</div>
     <div v-else class="g-schema-section">{{ dividerLabel }}</div>

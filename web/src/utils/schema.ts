@@ -11,7 +11,7 @@ export const CONFIG_INTEGER_KEY = 'INTEGER__'
 export const GROUP_BEGIN = 'SOFT_GROUP_BEGIN'
 
 /** 不绑定数据、只做展示的组件 */
-export const DISPLAY_ONLY_COMPONENTS = new Set(['Divider', GROUP_BEGIN])
+export const DISPLAY_ONLY_COMPONENTS = new Set(['Divider', GROUP_BEGIN, 'GCollapse'])
 
 export interface SchemaGroup {
   /** 分组名，未分组时为空 */
@@ -68,11 +68,20 @@ export function setFieldValue(model: any, field: string, value: any): void {
  */
 export const MATERIALIZED_PATHS = Symbol('gMaterializedPaths')
 
+function flattenModelSchemas(schemas: FormSchema[] = []): FormSchema[] {
+  return schemas.flatMap((schema) => [
+    schema,
+    ...(schema.component === 'GCollapse'
+      ? flattenModelSchemas(schema.componentProps?.schemas ?? [])
+      : []),
+  ])
+}
+
 export function buildFormModel(schemas: FormSchema[], data: any): Record<string, any> {
   const model: Record<string, any> = structuredCloneSafe(data ?? {})
   const materialized: string[] = []
 
-  for (const schema of schemas ?? []) {
+  for (const schema of flattenModelSchemas(schemas)) {
     if (!schema.field || DISPLAY_ONLY_COMPONENTS.has(schema.component ?? '')) continue
 
     const existing = get(model, schema.field)

@@ -26,6 +26,7 @@ import GUpload from './components/GUpload.vue'
 import EasyCron from './components/EasyCron.vue'
 import GButtons from './components/GButtons.vue'
 import GGithubProxy from './components/GGithubProxy.vue'
+import GCollapse from './components/GCollapse.vue'
 
 /**
  * schema 里的 component 名 → 实际组件。
@@ -64,6 +65,7 @@ export const componentMap: Record<string, Component> = {
   EasyCron,
   GButtons,
   GGithubProxy,
+  GCollapse,
 }
 
 /** 这些组件用 v-model:checked 而不是 v-model:value */
@@ -76,6 +78,7 @@ export const NO_MODEL_COMPONENTS = new Set(['GButtons'])
 export const BLOCK_COMPONENTS = new Set([
   'GGithubProxy',
   'GSubForm',
+  'GCollapse',
   'InputTextArea',
   'Textarea',
   'GTags',

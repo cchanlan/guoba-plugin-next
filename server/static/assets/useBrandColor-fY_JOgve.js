@@ -1,0 +1,1 @@
+import{wt as e}from"./antd-CVA7pbi7.js";import{S as t}from"./main-app.js";function n(){let n=t();return{brand:e(()=>n.effectivePrimary)}}export{n as t};
