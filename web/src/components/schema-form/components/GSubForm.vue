@@ -78,18 +78,48 @@ watch(
   { deep: true },
 )
 
-/** 表格列：取子 schema 里前若干个字段做展示 */
-const columns = computed(() => {
-  const fields = subSchemas.value.filter(
+/**
+ * 表格列：子 schema 里所有有 field 的字段都展示（不再只取前 4 个，
+ * 否则第 5 个字段比如「备注」永远看不到）。
+ */
+const tableFields = computed(() =>
+  subSchemas.value.filter(
     (s) => s.field && s.component !== 'Divider' && s.component !== 'SOFT_GROUP_BEGIN',
-  )
-  const cols = fields.slice(0, 4).map((s) => ({
+  ),
+)
+
+/** 各类型字段的默认列宽：窄控件给窄一点，文本类给宽一点 */
+function defaultColWidth(s: FormSchema): number {
+  switch (s.component) {
+    case 'Switch':
+    case 'Checkbox':
+      return 88
+    case 'Select':
+    case 'GSelectGroup':
+    case 'GSelectFriend':
+    case 'Cascader':
+    case 'TreeSelect':
+      return 150
+    case 'InputNumber':
+    case 'Slider':
+    case 'Rate':
+      return 120
+    case 'GTags':
+      return 180
+    default:
+      return 160
+  }
+}
+
+/** 用户拖拽调整过的列宽（按字段名存），没拖过的用默认值 */
+const colWidths = ref<Record<string, number>>({})
+
+const columns = computed(() => {
+  const cols = tableFields.value.map((s) => ({
     title: s.label ?? s.field,
     dataIndex: s.field,
     key: s.field,
-    ellipsis: true,
-    // 窄屏给固定列宽：自适应会把每列压成半个字，滑过去也看不出内容
-    ...(narrow.value ? { width: 132 } : {}),
+    width: colWidths.value[s.field!] ?? defaultColWidth(s),
     customRender: ({ record }: any) => formatCell(record?.[s.field!], s),
   }))
   cols.push({
@@ -100,6 +130,38 @@ const columns = computed(() => {
   } as any)
   return cols
 })
+
+/* ---------------- 列宽拖拽 ---------------- */
+
+const MIN_COL_WIDTH = 72
+const resizingKey = ref<string | null>(null)
+
+/**
+ * 拖表头右边缘调列宽（宽屏用；手机上表格可横向滑动，不挂手柄免得误触）。
+ * 拖出来的宽度只保存在当前页面状态里，刷新后回到默认列宽。
+ */
+function onResizeStart(e: PointerEvent, key: string, startWidth: number) {
+  if (narrow.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  const startX = e.clientX
+  resizingKey.value = key
+  document.body.classList.add('g-subform-col-resizing')
+  const onMove = (ev: PointerEvent) => {
+    const next = Math.max(MIN_COL_WIDTH, Math.round(startWidth + ev.clientX - startX))
+    colWidths.value = { ...colWidths.value, [key]: next }
+  }
+  const onUp = () => {
+    resizingKey.value = null
+    document.body.classList.remove('g-subform-col-resizing')
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+}
 
 /** 表格单元格展示：把布尔、对象等转成可读文本 */
 function formatCell(val: any, schema: FormSchema): string {
@@ -189,10 +251,21 @@ function onRemove(index: number) {
       :dataSource="rows"
       :pagination="false"
       size="small"
-      :scroll="narrow ? { x: 'max-content' } : undefined"
+      table-layout="fixed"
+      :scroll="{ x: 'max-content' }"
       :rowKey="(_record: any, index?: number) => index ?? 0"
       class="g-subform-table"
     >
+      <template #headerCell="{ column }">
+        <span class="g-subform-th-title">{{ column.title }}</span>
+        <span
+          v-if="!narrow && column.key !== '__action__'"
+          class="g-subform-col-resize"
+          :class="{ 'is-resizing': resizingKey === column.key }"
+          title="拖动调整列宽"
+          @pointerdown="onResizeStart($event, String(column.key), Number(column.width) || 160)"
+        />
+      </template>
       <template #bodyCell="{ column, index }">
         <template v-if="column.key === '__action__'">
           <div class="g-subform-ops">
@@ -252,6 +325,62 @@ function onRemove(index: number) {
 
 .g-subform-table {
   margin-bottom: 8px;
+}
+
+/* 列宽之和小于容器时把表格撑满；超过容器时 antd 自己出横向滚动条 */
+.g-subform-table :deep(.ant-table-content > table),
+.g-subform-table :deep(.ant-table-body > table) {
+  min-width: 100%;
+}
+
+.g-subform-table :deep(.ant-table-thead > tr > th) {
+  position: relative;
+}
+
+/* 长文本不截断：自动换行完整显示（长英文串如 sec_uid 也能在任意处折行） */
+.g-subform-table :deep(.ant-table-tbody > tr > td) {
+  white-space: normal;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.g-subform-th-title {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.g-subform-col-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+
+.g-subform-col-resize::after {
+  content: '';
+  position: absolute;
+  top: 22%;
+  bottom: 22%;
+  right: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--g-border, rgba(0, 0, 0, 0.12));
+  transition: background 0.15s;
+}
+
+.g-subform-col-resize:hover::after,
+.g-subform-col-resize.is-resizing::after {
+  background: var(--g-brand, #1677ff);
+}
+
+:global(body.g-subform-col-resizing) {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .g-subform-ops {
