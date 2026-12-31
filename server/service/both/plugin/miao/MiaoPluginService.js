@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import {managedPath} from '../../../../utils/managedPath.js'
+import {readMiaoHelpBackup} from '../../../../utils/miaoHelpBackup.js'
 import {pathToFileURL} from 'url'
 import lodash from 'lodash'
 import moment from 'moment'
@@ -459,54 +460,74 @@ export default class MiaoPluginService extends IMiaoPluginService {
     if (!item) {
       throw new GuobaError('backup not found')
     }
-    if (item.version !== 2) {
-      await this.convertBackup(item)
-    }
     let {helpCfgPath, iconPath} = this.miaoPath
     let backupDir = managedPath(backupCfg.backupPath, id)
-    fs.cpSync(path.join(backupDir, path.basename(iconPath)), iconPath)
-    fs.cpSync(path.join(backupDir, path.basename(helpCfgPath)), helpCfgPath)
+    const converted = item.version !== 2 ? await this.convertBackup(item, backupDir) : null
+    let createdTheme
+    try {
+      if (converted?.themeDir) {
+        fs.mkdirSync(converted.themeDir)
+        createdTheme = converted.themeDir
+        fs.copyFileSync(converted.mainImgPath, path.join(createdTheme, 'main.png'))
+      }
+      fs.cpSync(path.join(backupDir, path.basename(iconPath)), iconPath)
+      fs.cpSync(path.join(backupDir, path.basename(helpCfgPath)), helpCfgPath)
+      // 核对完整写出内容，确认配置、菜单、皮肤都已恢复后才更新备份索引。
+      if (converted && fs.readFileSync(helpCfgPath, 'utf8') !== converted.content) {
+        throw new GuobaError('帮助配置恢复校验失败')
+      }
+    } catch (error) {
+      if (createdTheme) fs.rmSync(createdTheme, {recursive: true})
+      throw error
+    }
+    if (converted) {
+      const previous = {...item}
+      item.version = 2
+      delete item.isInit
+      try {
+        backupCfg.save()
+      } catch (error) {
+        Object.assign(item, previous)
+        throw error
+      }
+    }
     return true
   }
 
-  async convertBackup(backItem) {
+  async convertBackup(backItem, backupDir) {
     let {themePath} = this.miaoPath
-    let {backupPath, save} = this.getBackupCfg()
-    let backupDir = managedPath(backupPath, backItem.id)
     // 将配置文件转为新格式
     let oldCfgPath = path.join(backupDir, 'help-cfg.js')
     if (!fs.existsSync(oldCfgPath)) {
       throw new GuobaError('该备份已损坏，无法转换并恢复')
     }
-    let {Data} = await this.getMiaoUtils()
+    const customCfg = await readMiaoHelpBackup(oldCfgPath)
+    const {Data} = await this.getMiaoUtils()
     let defCfg
-    try {
-      defCfg = await Data.importModule(`config/help_default.js`)
-    } catch (e) {
-      defCfg = await Data.importModule(`config/system/help_system.js`)
+    // 喵喵读取器的第二参是插件名，文件不存在时可能返回空对象。
+    for (const file of ['config/help_default.js', 'config/system/help_system.js']) {
+      try {
+        const cfg = await Data.importModule(file, 'miao')
+        if (lodash.isPlainObject(cfg?.helpCfg) && Array.isArray(cfg.helpList)) {
+          defCfg = cfg
+          break
+        }
+      } catch {
+        // 旧版本的读取器在文件缺失时会抛错。
+      }
     }
     if (!defCfg) {
       throw new GuobaError('转换失败，请勿删除默认配置文件')
     }
-    let oldCfg = await Data.importModule('help-cfg.js', backupDir)
-    // 兼容一下旧字段
-    let customCfg
-    if (lodash.isArray(oldCfg.helpCfg)) {
-      customCfg = {
-        helpList: oldCfg.helpCfg,
-        helpCfg: {},
-      }
-    } else {
-      customCfg = oldCfg
-    }
-    let helpCfg = lodash.defaults(customCfg.helpCfg || {}, defCfg.helpCfg)
-    let helpList = customCfg.helpList || defCfg.helpList
+    const helpCfg = {...defCfg.helpCfg, ...customCfg.helpCfg}
+    const helpList = customCfg.helpList ?? defCfg.helpList
     let mainImgPath = path.join(backupDir, 'main-01.png')
+    let themeDir
     // 将背景图片转为皮肤
     if (fs.existsSync(mainImgPath)) {
       // V1 备注是自由文本，可能包含时间、路径分隔符等不能用于目录名的字符。
       let themeName = `backup-${backItem.id}`
-      let themeDir = managedPath(themePath, themeName)
+      themeDir = managedPath(themePath, themeName)
       let count = 0
       while (fs.existsSync(themeDir)) {
         if (count++ > 10) {
@@ -515,8 +536,6 @@ export default class MiaoPluginService extends IMiaoPluginService {
         themeName += '_' + lodash.random(100, 999)
         themeDir = managedPath(themePath, themeName)
       }
-      fs.mkdirSync(themeDir)
-      moveFile(mainImgPath, path.join(themeDir, 'main.png'))
       // 指定为转换后的皮肤
       helpCfg.theme = [themeName]
     }
@@ -525,11 +544,7 @@ export default class MiaoPluginService extends IMiaoPluginService {
     let content = `export const helpCfg = ${JSON.stringify(helpCfg, null, 2)}\n`
     content += `export const helpList = ${JSON.stringify(helpList, null, 2)}`
     fs.writeFileSync(newHelpPath, content, 'utf-8')
-    backItem.version = 2
-    delete backItem.isInit
-    save()
-    // 删除旧配置
-    fs.unlinkSync(oldCfgPath)
+    return {content, themeDir, mainImgPath}
   }
 
   deleteBackup(id) {
