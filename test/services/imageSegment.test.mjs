@@ -1,0 +1,22 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {imageSegment} from '../../utils/imageSegment.js'
+import {normalizeLogImage,sendLogMessage} from '../../utils/logMessage.js'
+import {toResendSegments} from '../../server/service/both/model/chatResend.js'
+globalThis.logger ??= {warn(){}}
+const useFactory=async fn=>{const old=globalThis.segment,calls=[];globalThis.segment={image:file=>{calls.push(file);return {type:'image',file,host:true}}};try{await fn(calls)}finally{globalThis.segment=old}}
+test('图片统一使用宿主工厂，缺失时降级，表情包标志不丢失',()=>useFactory(async calls=>{const buf=Buffer.from('img'),image=imageSegment(buf,{sub_type:1,asface:true});assert.equal(image.host,true);assert.equal(image.file,buf);assert.equal(image.sub_type,1);assert.equal(image.asface,true);assert.deepEqual(calls,[buf]);globalThis.segment=undefined;assert.deepEqual(imageSegment(buf),{type:'image',file:buf})}))
+test('日志新图、缓存图及嵌套图片都经工厂，保留标记且不重复二进制',()=>useFactory(async calls=>{const buf=Buffer.from('img'),expected='base64://'+buf.toString('base64');const out=normalizeLogImage([{type:'image',data:{file:buf,sub_type:1},summary:'日志'},buf,new Uint8Array(buf)]);assert.ok(out.every(x=>x.host&&x.file===expected));assert.equal(out[0].summary,'日志');assert.equal(out[0].sub_type,1);assert.equal(out[0].data,undefined);assert.equal(calls.length,3);assert.equal(normalizeLogImage({type:'text',text:'no'}),null)}))
+test('日志通过原联系人仅发送一次标准图片；耗尽被动额度时不补发',()=>useFactory(async()=>{const sent=[];const result=await sendLogMessage(async m=>{sent.push(m);return {message_id:['ok']}},Buffer.from('img'),'text');assert.equal(result.ok,true);assert.equal(sent.length,1);assert.equal(sent[0].host,true);let count=0;const stopped=await sendLogMessage(async()=>{count++;return {error:[{code:40034128}]}},Buffer.from('img'),'text');assert.equal(stopped.limited,true);assert.equal(count,1)}))
+test('复读图片和嵌套转发经工厂，非图片媒体保持原有类型',()=>useFactory(async calls=>{const buffer=Buffer.from('img'),assets=new Map([['asset',{buffer}]]);const input=[{type:'image',assetId:'asset',subType:1,name:'sticker'},{type:'video',url:'https://example.invalid/video'},{type:'node',nodes:[{nickname:'user',userId:'OPENID',segments:[{type:'image',url:'https://example.invalid/image'}]}]}];const out=toResendSegments(input,{assets});assert.equal(out[0].host,true);assert.equal(out[0].file,buffer);assert.equal(out[0].asface,true);assert.equal(out[0].name,'sticker');assert.equal(out[1].type,'video');assert.equal(out[1].host,undefined);assert.equal(out[2].data[0].message[0].host,true);assert.equal(calls.length,2)}))
+const src=fs.readFileSync(new URL('../../server/service/both/ChatService.js',import.meta.url),'utf8')
+const start=src.indexOf('  async send({'),end=src.indexOf('  #toArray(',start)
+const method=src.slice(start,end).replace('async send(','async function(').replace(/this\.#/g,'this.')
+const send=new Function('imageSegment','toBase64File','GuobaError','MAX_SEND_IMAGES','MAX_SEND_MEDIA_SIZE','MAX_SEND_ATS','MAX_SEND_EMOJIS','mediaSegType','return '+method)(imageSegment,x=>x,Error,10,1000,10,10,x=>x.testType)
+for(const type of ['group','friend','guild'])test(`聊天上传、旧图片、表情均经工厂并保留目标和被动上下文 ${type}`,()=>useFactory(async calls=>{
+ const upload=Buffer.from('upload'),emoji=Buffer.from('emoji'),contexts=[];const service={toArray:x=>x,parseAts:x=>x,parseFlatList:x=>x,readUpload:async f=>f.buffer,chatEmojiService:{resolveForSend:async()=>emoji},sendMsg:async c=>{contexts.push(c);return {message_id:['ok']}}}
+ await send.call(service,{botId:'app',type,id:'COMPLETE_OPENID',replyMsgId:'PASSIVE',files:[{buffer:upload}],images:['base64://aW1n'],emojis:[{id:'emoji'}]})
+ assert.equal(contexts.length,1);assert.deepEqual(contexts[0].source,{id:'PASSIVE'});assert.equal(contexts[0].id,'COMPLETE_OPENID');assert.equal(contexts[0].botId,'app');assert.equal(contexts[0].type,type);assert.equal(contexts[0].msg.length,3);assert.ok(contexts[0].msg.every(m=>m.host));assert.equal(calls.length,3);assert.equal(contexts[0].msg[0].asface,true)
+}))
+test('富媒体上传中图片也经工厂，音视频不误改为图片',()=>useFactory(async calls=>{const sent=[],service={toArray:x=>x,readUpload:async f=>f.buffer,sendMsg:async c=>sent.push(c)};await send.call(service,{botId:'app',type:'group',id:'OPENID',kind:'media',files:[{buffer:Buffer.from('img'),testType:'image'},{buffer:Buffer.from('video'),testType:'video'}]});assert.equal(calls.length,1);assert.equal(sent[0].msg[0].host,true);assert.equal(sent[0].msg[1].type,'video');assert.equal(sent[0].msg[1].host,undefined)}))

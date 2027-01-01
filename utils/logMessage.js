@@ -1,3 +1,4 @@
+import {imageSegment} from './imageSegment.js'
 import {formatLogDisplay, sliceLogText, splitLogText} from './logText.js'
 
 /** 各宿主的截图返回值统一成标准图片段；二进制永远不经过默认 toString。 */
@@ -30,11 +31,10 @@ export function normalizeLogImage(value) {
   }
   const extra = typeof value === 'object' && !Buffer.isBuffer(value) && !(value instanceof Uint8Array) ? value : {}
   // 移除旧的二进制副本，不能归一了 file 却又把 data/buffer 原样带进协议层。
-  const {data, file: oldFile, buffer: oldBuffer, ...metadata} = extra
-  if (data && typeof data === 'object' && !Buffer.isBuffer(data) && !(data instanceof Uint8Array)) {
-    return {...metadata, type: 'image', data: {...data, file}}
-  }
-  return {...metadata, type: 'image', file}
+  const {data, file: oldFile, buffer: oldBuffer, type: oldType, ...metadata} = extra
+  const nested = data && typeof data === 'object' && !Buffer.isBuffer(data) && !(data instanceof Uint8Array) ? data : {}
+  const {file: nestedFile, buffer: nestedBuffer, ...nestedMetadata} = nested
+  return imageSegment(file, {...nestedMetadata, ...metadata})
 }
 
 /** false / 错误码不能算成功；void 也只能算未确认，不能假报成功。 */

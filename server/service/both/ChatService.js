@@ -1,3 +1,4 @@
+import {imageSegment} from '../../../utils/imageSegment.js'
 import net from 'node:net'
 import {ResendCache, toResendSegments} from './model/chatResend.js'
 import {isMilky, milkyData, milkyHistory, milkyRaw, milkyForward, messageKey} from './model/milky.js'
@@ -1869,7 +1870,10 @@ export default class ChatService extends Service {
       if (!uploads.length) throw new GuobaError('富媒体要选一个文件')
       for (const file of uploads.slice(0, MAX_SEND_IMAGES)) {
         const buffer = await this.#readUpload(file, MAX_SEND_MEDIA_SIZE)
-        if (buffer?.length) msg.push({type: mediaSegType(file), file: buffer})
+        if (buffer?.length) {
+          const mediaType = mediaSegType(file)
+          msg.push(mediaType === 'image' ? imageSegment(buffer) : {type: mediaType, file: buffer})
+        }
       }
       if (!msg.some((i) => i.type !== 'reply')) throw new GuobaError('没有读到可发送的文件')
       return this.#sendMsg({botId, type, id, msg, source})
@@ -1898,7 +1902,7 @@ export default class ChatService extends Service {
     for (const item of emojiItems) {
       const buffer = await this.chatEmojiService.resolveForSend(item)
       // sub_type 是 OneBot 的字段，asface 是 ICQQ 的；各实现只认自己那个，多的会被忽略
-      if (buffer?.length) msg.push({type: 'image', file: buffer, sub_type: 1, asface: true})
+      if (buffer?.length) msg.push(imageSegment(buffer, {sub_type: 1, asface: true}))
     }
     /**
      * 图片优先用 multipart 上来的字节。
@@ -1914,12 +1918,12 @@ export default class ChatService extends Service {
     }
     for (const file of uploads) {
       const buffer = await this.#readUpload(file)
-      if (buffer?.length) msg.push({type: 'image', file: buffer})
+      if (buffer?.length) msg.push(imageSegment(buffer))
     }
     const left = MAX_SEND_IMAGES - uploads.length
     for (const img of this.#toArray(images).slice(0, Math.max(left, 0))) {
       const file = toBase64File(img)
-      if (file) msg.push({type: 'image', file})
+      if (file) msg.push(imageSegment(file))
     }
     const str = typeof text === 'string' ? text : ''
     if (str) msg.push({type: 'text', text: str})

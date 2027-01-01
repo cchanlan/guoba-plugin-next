@@ -1,3 +1,4 @@
+import {imageSegment} from '../../../../utils/imageSegment.js'
 import crypto from 'node:crypto'
 import {messageKey} from './milky.js'
 
@@ -56,7 +57,8 @@ export function toResendSegments(segments, {assets, sources = new WeakMap()} = {
         const file = (seg.assetId ? assets?.get(seg.assetId)?.buffer : null) || seg.url
         if (!file) throw new Error('这条消息的媒体资源已过期，请重新加载消息后再试')
         const sticker = seg.type === 'image' && seg.subType === 1 ? {sub_type: 1, asface: true} : {}
-        return {type: seg.type, file, ...(seg.name ? {name: seg.name} : {}), ...sticker}
+        const extra = {...(seg.name ? {name: seg.name} : {}), ...sticker}
+        return seg.type === 'image' ? imageSegment(file, extra) : {type: seg.type, file, ...extra}
       }
       case 'node': {
         const source = sources.get(seg)
