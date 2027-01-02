@@ -43,8 +43,8 @@ server:
   splicePort: true
   # 网站ICP备案号
   ICPNo: ''
-  # 是否整合trss，若开启则会和trss共享端口号，并且默认挂载到 /guoba 路径下
-  helloTRSS: true
+  # 是否整合trss，默认关闭；开启后共享宿主端口，并且默认挂载到 /guoba 路径下
+  helloTRSS: false
   # 可信反向代理地址或CIDR。未配置时忽略 X-Forwarded-For，防止伪造来源IP
   trustedProxyCidrs: []
   # 只允许局域网访问面板（共享端口模式下锅巴挂在宿主端口上，这一项仍然生效）

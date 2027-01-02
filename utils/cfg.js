@@ -62,6 +62,11 @@ class GuobaConfig {
       // 只在首次生成配置时挑一次，之后主人自己改的值不会被覆盖。
       this.set('server.port', pickRandomPort(this.trssCfg))
     }
+    // 旧版缺省开启共享端口；仅为已有配置补齐旧值，避免升级后入口意外改变。
+    // 新安装直接使用默认配置中的 false，已有的显式设置不覆盖。
+    if (!isInit && !this.config.reader.has('server.helloTRSS')) {
+      this.set('server.helloTRSS', true)
+    }
     // 旧版本配置没有 auth 节点时，仅补齐结构，不覆盖用户已有配置。
     if (!this.config.reader.jsonData.auth || typeof this.config.reader.jsonData.auth !== 'object') {
       this.set('auth', {username: '', passwordHash: '', trustedIps: [], trustedDevices: []})

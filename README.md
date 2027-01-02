@@ -31,7 +31,7 @@
 
 - 仅支持 **V3 版 Yunzai-Bot**，V2 只能使用迁移到 V3 的功能。
 - 已适配 [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai)、[TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai)、[JiuLi](https://gitee.com/fox-glaze/jiuli) 及常见 fork。
-- TRSS 系会按宿主能力自动识别，不要求一定使用固定的框架名称；通常会和宿主共用端口，并挂在 `/guoba` 路径下。
+- TRSS 系会按宿主能力自动识别，不要求一定使用固定的框架名称；新安装默认使用独立端口，已有的共享端口配置继续生效。
 
 安装后发送 `#锅巴帮助`，可以查看当前版本支持的指令。
 
@@ -66,7 +66,9 @@ npm install express multer jsonwebtoken acorn@8
 
 ### 端口和访问范围
 
-- 第一次启动会随机生成一个 `20000-59999` 之间的端口，并写入 `config/application.yaml`；以后端口不会自动变化。
+- 新安装默认关闭共享端口，第一次启动会随机生成一个 `20000-59999` 之间的独立端口，并写入锅巴插件目录下的 `config/application.yaml`；以后端口不会自动变化，可以修改 `server.port` 后重启生效。
+- 旧用户升级保留原有端口和共享设置；旧配置未填写共享开关时，也沿用旧版行为。
+- TRSS 系用户需要共享宿主端口时，可在锅巴插件配置中设置 `server.helloTRSS: true` 并重启。共享模式使用宿主端口，默认路径为 `/guoba`，此时锅巴的 `server.port` 不参与监听；改回 `false` 并重启后使用锅巴自己的端口。
 - 默认只允许局域网访问，建议不要把面板端口直接暴露到公网。
 - 确实需要外网访问时，可以发送 `#开启锅巴外网`；使用完成后发送 `#关闭锅巴外网`。
 - 外网地址只私聊发送给安全通知接收人，不会直接发到群里。
