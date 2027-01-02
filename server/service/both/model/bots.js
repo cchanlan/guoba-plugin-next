@@ -5,7 +5,7 @@
  */
 
 import {botAppId} from './avatar.js'
-import {isFakeAccount, isQQBot} from '../../../../utils/account.js'
+import {isFakeAccount, isQQBot, botNickname} from '../../../../utils/account.js'
 import {pureId as pureOpenid} from './qqRedisStore.js'
 
 /**
@@ -314,7 +314,7 @@ export function listBots() {
     const bot = botOf(uin)
     return {
       uin,
-      nickname: typeof bot?.nickname === 'string' ? bot.nickname : '',
+      nickname: botNickname(bot),
       adapter: typeof bot?.adapter?.name === 'string' ? bot.adapter.name : '',
       /**
        * QQBot 的 appid，前端拼 openid 头像要用。

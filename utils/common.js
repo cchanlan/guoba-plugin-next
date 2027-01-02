@@ -7,7 +7,7 @@ import lodash from 'lodash'
 import fetch from 'node-fetch'
 import {cfg, Constant} from "#guoba.platform"
 import {isV3, isV4, isTRSS} from '#guoba.adapter'
-import {isFakeAccount, isQQBot} from './account.js'
+import {isFakeAccount, isQQBot, botNickname} from './account.js'
 import {isSendSuccess, sendLogMessage, sendWithTimeout} from './logMessage.js'
 import {formatLogDisplay, sliceLogText} from './logText.js'
 
@@ -517,10 +517,10 @@ export function readJson(filePath) {
  */
 export async function makeForwardMsg(e, msg = [], dec = '') {
   const bot = e.bot || Bot
-  let nickname = bot.nickname
+  let nickname = botNickname(bot)
   if (e.isGroup && bot.getGroupMemberInfo) try {
     const info = await bot.getGroupMemberInfo(e.group_id, bot.uin)
-    nickname = info.card || info.nickname
+    nickname = info?.card || info?.nickname || nickname
 	} catch {}
   let userInfo = {
     user_id: bot.uin,

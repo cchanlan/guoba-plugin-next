@@ -1,3 +1,4 @@
+import {botNickname} from '../../../utils/account.js'
 import {imageSegment} from '../../../utils/imageSegment.js'
 import net from 'node:net'
 import {ResendCache, toResendSegments} from './model/chatResend.js'
@@ -975,7 +976,7 @@ export default class ChatService extends Service {
      */
     if (name) this.#rememberName(self ? String(botId ?? '') : uin, name)
     // 有的实现上报不带昵称，兜底用之前见过的名字；自家那条别去查 uin，那查出来是对方的
-    const fallback = self ? String(this.#bot(botId)?.nickname ?? '') : this.#names.get(uin) || ''
+    const fallback = self ? botNickname(this.#bot(botId)) : this.#names.get(uin) || ''
     return {
       userId: uin,
       nickname: nickname || fallback || '',
@@ -1113,7 +1114,7 @@ export default class ChatService extends Service {
           const uin = String(seg.qq)
           if (!seg.name && uin !== 'all') {
             if (uin === selfUin) {
-              seg.name = String(bot?.nickname ?? '') || '机器人'
+              seg.name = botNickname(bot) || '机器人'
             } else {
               const name = nameOf(uin)
               if (name) seg.name = name
@@ -2150,7 +2151,7 @@ export default class ChatService extends Service {
       self: true,
       sender: {
         userId: self,
-        nickname: String(bot?.nickname ?? ''),
+        nickname: botNickname(bot),
         card: '',
         role: '',
         title: '',

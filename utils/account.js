@@ -27,3 +27,17 @@ export function isQQBot(bot) {
   const adapter = bot?.adapter
   return /qqbot/i.test(adapter?.id) || /qqbot/i.test(adapter?.name)
 }
+
+/**
+ * 读取机器人昵称。部分适配器的 nickname 是 getter，内部直接读 info.nickname；
+ * 协议端上线时 get_login_info 可能返回 null，bot?.nickname 也挡不住 getter 抛错。
+ * 只读一次且不缓存：资料未就绪时留空，恢复后下一次请求即可取到昵称。
+ */
+export function botNickname(bot) {
+  try {
+    const nickname = bot?.nickname
+    return typeof nickname === 'string' ? nickname : ''
+  } catch {
+    return ''
+  }
+}

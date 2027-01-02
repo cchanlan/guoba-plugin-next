@@ -4,6 +4,7 @@ import {Service} from '#guoba.framework'
 import {diskInfo} from '#guoba.libs'
 import {collect as collectHardware, warmup as warmupHardware, warmupDynamic} from './hardware.js'
 import {isFakeAccount} from '../../../../utils/account.js'
+import {listBots} from '../model/bots.js'
 
 /** 采样两次 /proc 计算 CPU 占用的间隔 */
 const CPU_SAMPLE_INTERVAL = 200
@@ -302,55 +303,9 @@ export class StatusService extends Service {
     return {receive, send, trend}
   }
 
-  /**
-   * Bot 账号列表 —— 当前正在运行的所有账号。
-   *
-   * 两个来源合并：
-   *  - `Bot.uin`：TRSS 维护的已登录账号数组，正常情况下就是全部；
-   *  - `Bot.bots`：个别适配器只往这里塞对象、没登记进 uin，漏了会看不到。
-   *
-   * `Bot.bots` 不能直接遍历 —— 它同时挂着 url / logger / _events 这类非账号属性，
-   * 甚至有插件往上面挂自己的东西（如 xiaofei_plugin）。真账号的判据是带 adapter，
-   * 这也是 TRSS 上报事件时认的字段（见 lib/bot.js 的 adapter_id / adapter_name）。
-   *
-   * 不用 redis 的计数 key 当名单：那是历史累计，账号停用了也不会消失。
-   */
-  #isBotAccount(v) {
-    return !!v && typeof v === 'object' && !!v.adapter
-  }
-
+  /** 当前真实账号与昵称统一由账号模型读取，避免资料未就绪时 getter 抛错。 */
   async #getBotList() {
-    const uins = []
-    const push = (v) => {
-      const uin = String(v ?? '').trim()
-      if (uin && !uins.includes(uin)) uins.push(uin)
-    }
-
-    if (Array.isArray(Bot?.uin)) Bot.uin.forEach(push)
-    else if (Bot?.uin) push(Bot.uin)
-
-    // 补上只在 bots 里、没进 uin 的账号
-    for (const [key, value] of Object.entries(Bot?.bots ?? {})) {
-      if (this.#isBotAccount(value)) push(key)
-    }
-
-    /**
-     * 伪账号不列出来（stdin、官bot 沙盒、JiuLi 的 mock 调试适配器，判据见 utils/account.js）。
-     *
-     * 用共享判据而不是就地写死 `uin !== 'mock'`：这类账号以后还会加，
-     * 判据散成两处必然漂移 —— 而且漏掉的那种会顶上「默认账号」，正是 mock 这次的下场。
-     */
-    return uins
-      .filter((uin) => !isFakeAccount(uin))
-      .map((uin) => {
-        const bot = Bot?.bots?.[uin] ?? (String(Bot?.uin) === uin ? Bot : null)
-        return {
-          uin,
-          nickname: typeof bot?.nickname === 'string' ? bot.nickname : '',
-          /** 适配器名，多适配器混跑时用来区分账号来源 */
-          adapter: typeof bot?.adapter?.name === 'string' ? bot.adapter.name : '',
-        }
-      })
+    return listBots().filter((bot) => !isFakeAccount(bot.uin))
   }
 
   /** 各 Bot 账号的今日 / 累计收发量 */
